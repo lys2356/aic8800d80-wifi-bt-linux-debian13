@@ -41,9 +41,7 @@ When you plug one of these dongles into a Linux machine, two things go wrong:
 
 2. **The Linux driver (aic8800) does not enable Bluetooth**. The upstream
    driver source has the BT firmware loading code disabled behind `#if 0`
-   preprocessor guards, and it defaults to a WiFi-only BT mode
-   (`AICBT_BTMODE_BT_ONLY_COANT`) instead of the combo mode needed for
-   simultaneous WiFi+BT.
+   preprocessor guards, so no BT firmware is ever uploaded to the chip.
 
 The result: even if you manually insmod the driver, you get WiFi but no
 Bluetooth HCI device.
@@ -104,16 +102,19 @@ The `IS_CHIP_ID_H()` check fails on these dongles despite them needing the
 combo firmware. The fix replaces the conditional with `if (1)` to always
 load the H-variant combo firmware.
 
-### 4. Set BT mode to WiFi+BT combo
+### 4. Add BT power-on delay
 
-In `aicbluetooth.c`, the default BT mode for the 8800d80 chip is set to
-`AICBT_BTMODE_BT_ONLY_COANT` (value 5), which means "BT only, no external
-antenna switch." This mode does not enable the HCI interface for
-WiFi+BT coexistence.
+After uploading BT firmware and loading the patch table, the driver
+immediately proceeds to start the combo WiFi firmware. On some chips,
+the BT subsystem needs time to settle. The fix adds `mdelay(100)` after
+`aicbt_patch_table_load()`, matching the behavior of the x2 variant
+driver.
 
-The fix changes it to `AICBT_BTMODE_BT_WIFI_COMBO` (value 1), which tells
-the firmware to operate in combined WiFi+BT mode and register an HCI
-Bluetooth interface.
+**Note:** The upstream default BT mode `AICBT_BTMODE_BT_ONLY_COANT`
+(value 5) is correct and must not be changed. Despite the name, this
+mode works correctly for WiFi+BT coexistence on USB dongles with a
+shared antenna. Changing it to `AICBT_BTMODE_BT_WIFI_COMBO` (value 1)
+causes the BT radio to be completely non-functional.
 
 ## USB device lifecycle
 
@@ -140,9 +141,9 @@ patches/
         - #if 0 -> #if 1  (BT patch table allocation)
         - #if 0 -> #if 1  (BT firmware upload)
         - IS_CHIP_ID_H() -> 1  (force combo firmware)
-    02-set-btmode-wifi-combo.patch
-        One hunk in aicbluetooth.c:
-        - AICBT_BTMODE_BT_ONLY_COANT -> AICBT_BTMODE_BT_WIFI_COMBO
+    03-add-bt-poweron-delay.patch
+        One hunk in aic_compat_8800d80.c:
+        - Adds mdelay(100) after aicbt_patch_table_load()
 config/
     40-aic8800-modeswitch.rules
         udev rule that triggers the systemd service on plug-in
@@ -168,8 +169,8 @@ install.sh
 ### Automated install
 
 ```bash
-git clone https://github.com/YOUR_USERNAME/wifikey.git
-cd wifikey
+git clone https://github.com/ademasi/aic8800d80-wifi-bt-linux.git
+cd aic8800d80-wifi-bt-linux
 sudo ./install.sh
 ```
 
@@ -181,7 +182,7 @@ Then unplug and re-plug the dongle.
 
 ```bash
 sudo patch -p1 -d /usr/src/aic8800-1.0.0 < patches/01-enable-bt-patch-table-and-firmware.patch
-sudo patch -p1 -d /usr/src/aic8800-1.0.0 < patches/02-set-btmode-wifi-combo.patch
+sudo patch -p1 -d /usr/src/aic8800-1.0.0 < patches/03-add-bt-poweron-delay.patch
 ```
 
 2. Rebuild the DKMS module:
@@ -232,11 +233,11 @@ Expected `dmesg` output includes lines like:
 ```
 ### Upload fw_patch_table_8800d80_u02.bin ...
 ### Upload fmacfw_8800d80_h_u02.bin firmware ...
-aicbt_patch_table_load bt btmode[4]:1
+aicbt_patch_table_load bt btmode[4]:5
 ```
 
-The `btmode[4]:1` confirms the driver is using `AICBT_BTMODE_BT_WIFI_COMBO`
-(value 1) for chip index 4 (AIC8800D80).
+The `btmode[4]:5` confirms the driver is using `AICBT_BTMODE_BT_ONLY_COANT`
+(value 5) for chip index 4 (AIC8800D80).
 
 ## Troubleshooting
 
@@ -254,7 +255,7 @@ The `btmode[4]:1` confirms the driver is using `AICBT_BTMODE_BT_WIFI_COMBO`
   described above in the DKMS source
 - Check `dmesg` for BT-related messages. You should see patch table and
   ADID/patch firmware uploads
-- Verify btmode: look for `btmode[4]:1` in dmesg (not `btmode[4]:5`)
+- Verify btmode: look for `btmode[4]:5` in dmesg (not `btmode[4]:1`)
 - Make sure the device reaches `a69c:8d81` (not stuck at `a69c:8d80`)
 
 ### Module fails to build
