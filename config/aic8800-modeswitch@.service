@@ -1,0 +1,6 @@
+[Unit]
+Description=AIC8800 USB mode switch (storage to WiFi+BT)
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/aic8800-modeswitch

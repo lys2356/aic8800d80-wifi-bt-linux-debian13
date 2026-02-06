@@ -1,0 +1,29 @@
+--- a/drivers/aic8800/aic_load_fw/aic_compat_8800d80.c
++++ b/drivers/aic8800/aic_load_fw/aic_compat_8800d80.c
+@@ -386,7 +386,7 @@
+
+     int i = 0;
+
+-#if 0
++#if 1
+     if (chip_id == CHIP_REV_U01) {
+         head = aicbt_patch_table_alloc(usb_dev, FW_PATCH_TABLE_NAME_8800D80);
+     } else {
+@@ -418,7 +418,7 @@
+     if(testmode == FW_NORMAL_MODE){
+
+         if (chip_id != CHIP_REV_U01){
+-            #if 0
++            #if 1
+             if(rwnx_plat_bin_fw_upload_android(usb_dev, patch_info.addr_adid, FW_ADID_BASE_NAME_8800D80_U02)) {
+                 return -1;
+             }
+@@ -435,7 +435,7 @@
+             }
+             #endif
+
+-            if (IS_CHIP_ID_H()){
++            if (1){
+                 if(rwnx_plat_bin_fw_upload_android(usb_dev, RAM_FMAC_FW_ADDR_8800D80_U02, FW_BASE_NAME_8800D80_H_U02))
+                     return -1;
+             } else {

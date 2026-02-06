@@ -1,0 +1,11 @@
+--- a/drivers/aic8800/aic_load_fw/aic_compat_8800d80.c
++++ b/drivers/aic8800/aic_load_fw/aic_compat_8800d80.c
+@@ -433,6 +433,8 @@
+             if (aicbt_patch_table_load(usb_dev, head)) {
+                 return -1;
+             }
++
++            mdelay(100);
+             #endif
+
+             if (1){

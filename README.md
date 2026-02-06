@@ -1,0 +1,286 @@
+# AIC8800D80 (88M80) USB WiFi 6 + Bluetooth 5.x on Linux
+
+Patches and configuration to get full WiFi + Bluetooth working on cheap
+AIC8800D80-based USB dongles (commonly sold as "88M80" or similar) on Linux.
+
+Out of the box, these dongles present as a USB mass storage device containing
+Windows drivers, and even after mode-switching, the upstream Linux driver only
+enables WiFi -- Bluetooth is silently disabled by dead code paths in the
+firmware loader.
+
+This repository provides:
+
+- **usb_modeswitch** configuration to transform the device from storage mode
+  to WiFi+BT mode
+- **udev rule** to trigger mode-switching automatically on plug-in
+- **Driver patches** for the aic8800 DKMS source that enable Bluetooth
+  firmware loading and select the correct combo firmware
+
+## The hardware
+
+The AIC8800D80 is a single-chip WiFi 6 (802.11ax) + Bluetooth 5.x solution
+by AIC Semiconductors, found in many inexpensive USB dongles. The variant
+covered here uses a USB interface and is sometimes labeled 88M80 or
+AIC8800M80 (the "M" indicating the MCU-equipped variant).
+
+Key identifiers:
+
+| State | USB VID:PID |
+|---|---|
+| Storage mode (initial) | `1111:1111` |
+| WiFi mode (after first switch) | `a69c:8d80` |
+| WiFi+BT mode (after driver init) | `a69c:8d81` |
+
+## The problem
+
+When you plug one of these dongles into a Linux machine, two things go wrong:
+
+1. **The device presents as USB mass storage** with VID:PID `1111:1111`.
+   It contains a virtual CD-ROM with Windows drivers. Linux does not know to
+   mode-switch it because `1111:1111` is not in the usb_modeswitch database.
+
+2. **The Linux driver (aic8800) does not enable Bluetooth**. The upstream
+   driver source has the BT firmware loading code disabled behind `#if 0`
+   preprocessor guards, and it defaults to a WiFi-only BT mode
+   (`AICBT_BTMODE_BT_ONLY_COANT`) instead of the combo mode needed for
+   simultaneous WiFi+BT.
+
+The result: even if you manually insmod the driver, you get WiFi but no
+Bluetooth HCI device.
+
+## The solution
+
+Three categories of fixes, applied in order:
+
+### 1. USB mode switch (storage to WiFi)
+
+The dongle needs two SCSI vendor-specific commands sent to its mass storage
+interface to switch it into WiFi mode:
+
+- Command byte `0xF3` (first) -- prepares the device for mode switch
+- Command byte `0xF2` (second) -- executes the switch
+
+These are standard 31-byte USB Bulk-Only Transport (BOT) command block
+wrappers (CBW). The relevant bytes are at offset 15 (the actual vendor
+command) inside the CBW structure.
+
+The usb_modeswitch configuration encodes these as `MessageContent` and
+`MessageContent2`:
+
+```
+MessageContent="555342438765432100000000000010fd0000000000000000000000000000f3"
+MessageContent2="555342438765432100000000000010fd0000000000000000000000000000f2"
+```
+
+After the switch, the device re-enumerates as `a69c:8d80` and the aic8800
+kernel module binds to it.
+
+### 2. Enable BT patch table allocation and firmware upload
+
+In `aic_compat_8800d80.c`, the function `aicfw_download_fw_8800d80()` has
+two code blocks disabled with `#if 0`:
+
+**Block 1 (around line 389):** Allocates the BT patch table, reads chip
+revision info, and sets up base addresses for BT firmware (ADID and patch
+data). Without this, the driver has no BT patch table and skips all BT
+initialization.
+
+**Block 2 (around line 421):** Uploads the BT ADID file, BT patch binary,
+extended patch data, and loads the patch table into the device. This is the
+actual BT firmware transfer. Without this, no BT firmware reaches the chip.
+
+Both `#if 0` guards are changed to `#if 1`.
+
+### 3. Force H-variant FMAC firmware
+
+In the same function, the WiFi firmware selection uses `IS_CHIP_ID_H()` to
+decide between two firmware files:
+
+- `fmacfw_8800d80_h_u02.bin` -- the "H" variant, which is the **combo**
+  WiFi+BT firmware
+- `fmacfw_8800d80_u02.bin` -- the standard variant, which is **WiFi-only**
+
+The `IS_CHIP_ID_H()` check fails on these dongles despite them needing the
+combo firmware. The fix replaces the conditional with `if (1)` to always
+load the H-variant combo firmware.
+
+### 4. Set BT mode to WiFi+BT combo
+
+In `aicbluetooth.c`, the default BT mode for the 8800d80 chip is set to
+`AICBT_BTMODE_BT_ONLY_COANT` (value 5), which means "BT only, no external
+antenna switch." This mode does not enable the HCI interface for
+WiFi+BT coexistence.
+
+The fix changes it to `AICBT_BTMODE_BT_WIFI_COMBO` (value 1), which tells
+the firmware to operate in combined WiFi+BT mode and register an HCI
+Bluetooth interface.
+
+## USB device lifecycle
+
+When everything is working, the device transitions through three states:
+
+```
+1111:1111  (USB mass storage - virtual CD-ROM with Windows drivers)
+    |
+    | <-- usb_modeswitch sends 0xF3 then 0xF2 via SCSI vendor commands
+    v
+a69c:8d80  (WiFi device - aic8800 driver binds, uploads firmware)
+    |
+    | <-- Driver uploads BT firmware, device re-enumerates
+    v
+a69c:8d81  (WiFi+BT device - wlan and hci interfaces both available)
+```
+
+## Repository structure
+
+```
+patches/
+    01-enable-bt-patch-table-and-firmware.patch
+        Three hunks in aic_compat_8800d80.c:
+        - #if 0 -> #if 1  (BT patch table allocation)
+        - #if 0 -> #if 1  (BT firmware upload)
+        - IS_CHIP_ID_H() -> 1  (force combo firmware)
+    02-set-btmode-wifi-combo.patch
+        One hunk in aicbluetooth.c:
+        - AICBT_BTMODE_BT_ONLY_COANT -> AICBT_BTMODE_BT_WIFI_COMBO
+config/
+    40-aic8800-modeswitch.rules
+        udev rule that triggers the systemd service on plug-in
+    aic8800-modeswitch@.service
+        systemd template service for mode switching
+aic8800-modeswitch.sh
+    Mode switch script (unbinds usb-storage, sends dual SCSI commands,
+    falls back to USB rebind if needed)
+install.sh
+    Automated installer (apply patches, rebuild DKMS, install configs)
+```
+
+## Installation
+
+### Prerequisites
+
+- The `aic8800` DKMS driver package must be installed. On Arch Linux, this
+  is typically the `aic8800-dkms` AUR package, which places the source at
+  `/usr/src/aic8800-1.0.0/`.
+- `usb_modeswitch` must be installed.
+- `dkms` and kernel headers for your running kernel must be installed.
+
+### Automated install
+
+```bash
+git clone https://github.com/YOUR_USERNAME/wifikey.git
+cd wifikey
+sudo ./install.sh
+```
+
+Then unplug and re-plug the dongle.
+
+### Manual install
+
+1. Apply the patches:
+
+```bash
+sudo patch -p1 -d /usr/src/aic8800-1.0.0 < patches/01-enable-bt-patch-table-and-firmware.patch
+sudo patch -p1 -d /usr/src/aic8800-1.0.0 < patches/02-set-btmode-wifi-combo.patch
+```
+
+2. Rebuild the DKMS module:
+
+```bash
+sudo dkms remove aic8800/1.0.0 -k "$(uname -r)" 2>/dev/null || true
+sudo dkms build aic8800/1.0.0 -k "$(uname -r)"
+sudo dkms install aic8800/1.0.0 -k "$(uname -r)"
+```
+
+3. Install the mode switch script:
+
+```bash
+sudo install -m 755 aic8800-modeswitch.sh /usr/local/bin/aic8800-modeswitch
+```
+
+4. Install the systemd service and udev rule:
+
+```bash
+sudo cp config/aic8800-modeswitch@.service /etc/systemd/system/
+sudo cp config/40-aic8800-modeswitch.rules /etc/udev/rules.d/
+sudo systemctl daemon-reload
+sudo udevadm control --reload-rules
+```
+
+5. Unplug and re-plug the dongle.
+
+## Verification
+
+After plugging in the dongle, check that everything is working:
+
+```bash
+# The device should show as a69c:8d81 (not 1111:1111 or a69c:8d80)
+lsusb | grep -i a69c
+
+# A wireless interface should appear
+ip link show
+
+# A Bluetooth HCI device should appear
+hciconfig -a
+
+# Check kernel log for firmware loading messages
+dmesg | tail -50
+```
+
+Expected `dmesg` output includes lines like:
+
+```
+### Upload fw_patch_table_8800d80_u02.bin ...
+### Upload fmacfw_8800d80_h_u02.bin firmware ...
+aicbt_patch_table_load bt btmode[4]:1
+```
+
+The `btmode[4]:1` confirms the driver is using `AICBT_BTMODE_BT_WIFI_COMBO`
+(value 1) for chip index 4 (AIC8800D80).
+
+## Troubleshooting
+
+### Device stays as 1111:1111
+
+- Verify usb_modeswitch is installed: `which usb_modeswitch`
+- Check the udev rule: `cat /etc/udev/rules.d/40-aic8800-modeswitch.rules`
+- Check the systemd service: `systemctl status 'aic8800-modeswitch@*'`
+- Try manual mode switch: `sudo /usr/local/bin/aic8800-modeswitch`
+- Check `dmesg` and `journalctl -u 'aic8800-modeswitch@*'` for errors
+
+### WiFi works but no Bluetooth
+
+- Verify the patches were applied: look for `#if 1` at the locations
+  described above in the DKMS source
+- Check `dmesg` for BT-related messages. You should see patch table and
+  ADID/patch firmware uploads
+- Verify btmode: look for `btmode[4]:1` in dmesg (not `btmode[4]:5`)
+- Make sure the device reaches `a69c:8d81` (not stuck at `a69c:8d80`)
+
+### Module fails to build
+
+- Ensure kernel headers are installed for your running kernel
+- Check `dkms status` for build errors
+- Review the build log: `sudo dkms build aic8800/1.0.0 -k "$(uname -r)" 2>&1`
+
+### Device works but disconnects randomly
+
+- This is typically a USB power management issue. Disable autosuspend:
+  ```bash
+  echo -1 | sudo tee /sys/module/usbcore/parameters/autosuspend
+  ```
+- Or add a udev rule to disable autosuspend for this device specifically.
+
+## Upstream driver
+
+The upstream driver source is at:
+https://github.com/shenmintao/aic8800d80
+
+These patches are against the version packaged in the Arch Linux AUR as
+`aic8800-dkms`, installed to `/usr/src/aic8800-1.0.0/`.
+
+## License
+
+The driver patches modify GPL-licensed kernel module source code from AIC
+Semiconductors. The configuration files and install script in this repository
+are provided under the same license as the upstream driver.

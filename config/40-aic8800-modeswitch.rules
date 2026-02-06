@@ -1,0 +1,8 @@
+# AIC8800 WiFi/BT USB dongle - switch from storage mode to WiFi+BT mode
+#
+# Rule 1: When usb-storage binds to the device, immediately unbind it to
+# prevent the SCSI scan from corrupting the device's USB state.
+SUBSYSTEM=="usb", ACTION=="bind", DRIVER=="usb-storage", ATTRS{idVendor}=="1111", ATTRS{idProduct}=="1111", RUN+="/bin/sh -c 'echo %k > /sys/bus/usb/drivers/usb-storage/unbind'"
+
+# Rule 2: Trigger the mode switch service when the device appears.
+SUBSYSTEM=="usb", ACTION=="add", ATTR{idVendor}=="1111", ATTR{idProduct}=="1111", TAG+="systemd", ENV{SYSTEMD_WANTS}="aic8800-modeswitch@%k.service"
