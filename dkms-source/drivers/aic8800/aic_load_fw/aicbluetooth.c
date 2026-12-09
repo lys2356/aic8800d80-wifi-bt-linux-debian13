@@ -161,7 +161,8 @@ enum aicbsp_cpmode_type {
 #define AICBSP_CPMODE_DEFAULT       AICBSP_CPMODE_WORK
 
 #define AICBT_BTMODE_DEFAULT_8800d80x2      AICBT_BTMODE_BT_ONLY_COANT
-#define AICBT_BTMODE_DEFAULT_8800d80        AICBT_BTMODE_BT_WIFI_COMBO
+/* USB dongles have no external RF switch, combo mode leaves the BT radio silent */
+#define AICBT_BTMODE_DEFAULT_8800d80        AICBT_BTMODE_BT_ONLY_COANT
 #define AICBT_BTMODE_DEFAULT                AICBT_BTMODE_BT_ONLY
 #define AICBT_BTPORT_DEFAULT                AICBT_BTPORT_MB
 #define AICBT_UART_BAUD_DEFAULT             AICBT_UART_BAUD_1_5M

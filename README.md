@@ -151,9 +151,15 @@ config/
         systemd template service for mode switching
 aic8800-modeswitch.sh
     Mode switch script (unbinds usb-storage, sends dual SCSI commands,
-    falls back to USB rebind if needed)
+    falls back to USB rebind if needed; resolves usb_modeswitch via PATH)
 install.sh
-    Automated installer (apply patches, rebuild DKMS, install configs)
+    Automated installer (bootstrap DKMS source if missing, apply patches,
+    rebuild DKMS, install configs)
+dkms-source/
+    Full upstream driver source, used as-is on distributions without an
+    aic8800 package and carrying the Debian 13 adaptations
+docs/
+    debian13.md - Debian 13 installation, verification and rollback notes
 ```
 
 ## Installation
@@ -209,6 +215,22 @@ sudo udevadm control --reload-rules
 ```
 
 5. Unplug and re-plug the dongle.
+
+## Debian 13 (trixie)
+
+Debian 13 ships no `aic8800-dkms` package, so `dkms-source/` is the install path
+there. The bundled tree already carries the kernel 6.12 compatibility fix and
+the `AICBT_BTMODE_BT_ONLY_COANT` setting, and both `install.sh` and the mode
+switch script adapt to Debian's paths:
+
+```bash
+sudo apt install dkms build-essential linux-headers-$(uname -r) patch usb-modeswitch
+cd dkms-source && sudo ./install.sh    # bootstraps /usr/src/aic8800-1.0.0
+cd .. && sudo ./install.sh             # patches, DKMS rebuild, udev/systemd
+```
+
+See [docs/debian13.md](docs/debian13.md) for verification, troubleshooting and
+rollback.
 
 ## Verification
 

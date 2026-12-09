@@ -20,10 +20,11 @@ if [[ $EUID -ne 0 ]]; then
 fi
 
 if [[ ! -d "$DKMS_SRC" ]]; then
-    echo "ERROR: DKMS source directory not found at $DKMS_SRC"
-    echo "Install the aic8800 DKMS package first."
-    exit 1
+    echo "[pre] $DKMS_SRC not found, bootstrapping from dkms-source/ ..."
+    bash "$SCRIPT_DIR/dkms-source/install.sh"
 fi
+
+[[ -d "$DKMS_SRC" ]] || { echo "ERROR: DKMS source missing at $DKMS_SRC"; exit 1; }
 
 echo "=== AIC8800D80 WiFi+BT Fix Installer ==="
 echo ""

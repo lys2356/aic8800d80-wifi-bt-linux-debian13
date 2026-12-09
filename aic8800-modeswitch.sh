@@ -12,6 +12,13 @@ set -euo pipefail
 MSG1="555342438765432100000000000010fd0000000000000000000000000000f3"
 MSG2="555342438765432100000000000010fd0000000000000000000000000000f2"
 
+# usb_modeswitch lives in /usr/bin on Arch and /usr/sbin on Debian
+USB_MODESWITCH="$(command -v usb_modeswitch || echo /usr/sbin/usb_modeswitch)"
+if [ ! -x "$USB_MODESWITCH" ]; then
+    echo "aic8800-modeswitch: usb_modeswitch not found" >&2
+    exit 0
+fi
+
 # Find the sysfs device path for 1111:1111
 find_device() {
     for dev in /sys/bus/usb/devices/[0-9]*-[0-9]*; do
@@ -45,7 +52,7 @@ unbind_interface "$devpath"
 sleep 0.2
 
 # Send the dual SCSI vendor commands
-/usr/bin/usb_modeswitch -v 1111 -p 1111 -M "$MSG1" -2 "$MSG2" 2>/dev/null || true
+"$USB_MODESWITCH" -v 1111 -p 1111 -M "$MSG1" -2 "$MSG2" 2>/dev/null || true
 
 # Give the device time to process
 sleep 1

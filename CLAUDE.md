@@ -27,6 +27,27 @@ sudo dkms install aic8800/1.0.0 -k "$(uname -r)"
 cd dkms-source/drivers/aic8800 && make
 ```
 
+### Debian 13 (trixie)
+
+Debian 13 has no `aic8800-dkms` package, so `dkms-source/` is the install path.
+The Debian adaptations are already part of this tree, no manual edits needed:
+
+- `rwnx_main.c`: the three `set_monitor_channel` guards use `6, 12, 0`; Debian's 6.12 headers already take the `net_device` argument and `-Wincompatible-pointer-types` is fatal there.
+- `aic_load_fw/aicbluetooth.c`: `AICBT_BTMODE_DEFAULT_8800d80` is `BT_ONLY_COANT` (5); `BT_WIFI_COMBO` leaves the BT radio silent.
+- `install.sh`: bootstraps `/usr/src/aic8800-1.0.0` from `dkms-source/install.sh` when the directory is missing.
+- `aic8800-modeswitch.sh`: resolves `usb_modeswitch` via `command -v`, falling back to `/usr/sbin` (Debian path).
+
+```bash
+sudo apt install dkms build-essential linux-headers-$(uname -r) patch usb-modeswitch
+cd dkms-source && sudo ./install.sh
+cd .. && sudo ./install.sh    # patch 01 is reported as already applied; patch 03 is applied
+```
+
+Verified to build cleanly against `6.12.118+deb13-amd64`.
+
+Full walkthrough (verification, troubleshooting, rollback):
+[`docs/debian13.md`](docs/debian13.md).
+
 ## Architecture
 
 ### Three-layer fix
