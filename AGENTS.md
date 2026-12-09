@@ -1,12 +1,14 @@
-# CLAUDE.md
+# AGENTS.md
 
-This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+This file provides guidance to AI coding agents when working with code in this repository.
 
 ## What this is
 
 Patches and configuration to enable WiFi+Bluetooth on AIC8800D80 (88M80) USB dongles on Linux. Out of the box these dongles present as USB mass storage and the upstream Linux driver only enables WiFi — Bluetooth is disabled by dead code (`#if 0`) in the firmware loader.
 
 This is NOT a standalone driver. It produces patches applied against the `aic8800-dkms` package (installed at `/usr/src/aic8800-1.0.0/`). The `dkms-source/` directory contains a full copy of the upstream driver source for reference/development.
+
+`README.md` is the Chinese default (the project's primary language); `README.en.md` is the English translation. Keep the two in sync when user-facing behaviour changes.
 
 ## Build and install
 

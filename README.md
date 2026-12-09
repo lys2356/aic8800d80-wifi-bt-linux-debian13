@@ -1,178 +1,152 @@
-# AIC8800D80 (88M80) USB WiFi 6 + Bluetooth 5.x on Linux
+# AIC8800D80（88M80）USB WiFi 6 + 蓝牙 5.x Linux 驱动修复
 
-Patches and configuration to get full WiFi + Bluetooth working on cheap
-AIC8800D80-based USB dongles (commonly sold as "88M80" or similar) on Linux.
+[English](README.en.md)
 
-Out of the box, these dongles present as a USB mass storage device containing
-Windows drivers, and even after mode-switching, the upstream Linux driver only
-enables WiFi -- Bluetooth is silently disabled by dead code paths in the
-firmware loader.
+本仓库提供补丁与配置，用于让基于 AIC8800D80 的廉价 USB 网卡（常见标注
+88M80、AIC8800M80）在 Linux 上同时启用 WiFi 与蓝牙。
 
-This repository provides:
+这类网卡出厂时以 USB 大容量存储设备出现（内部是一个装着 Windows 驱动的
+虚拟光驱）；完成模式切换后，上游 Linux 驱动也只启用 WiFi —— 蓝牙相关代码
+在固件加载器里被 `#if 0` 死代码关闭了。
 
-- **usb_modeswitch** configuration to transform the device from storage mode
-  to WiFi+BT mode
-- **udev rule** to trigger mode-switching automatically on plug-in
-- **Driver patches** for the aic8800 DKMS source that enable Bluetooth
-  firmware loading and select the correct combo firmware
+本仓库包含三部分：
 
-## The hardware
+- **usb_modeswitch 配置**：把设备从存储模式切换到 WiFi+BT 模式
+- **udev 规则**：插拔时自动触发模式切换
+- **驱动补丁**：为 aic8800 DKMS 源码启用蓝牙固件加载并选择正确的 combo 固件
 
-The AIC8800D80 is a single-chip WiFi 6 (802.11ax) + Bluetooth 5.x solution
-by AIC Semiconductors, found in many inexpensive USB dongles. The variant
-covered here uses a USB interface and is sometimes labeled 88M80 or
-AIC8800M80 (the "M" indicating the MCU-equipped variant).
+## 硬件
 
-Key identifiers:
+AIC8800D80 是 AIC 半导体的单芯片 WiFi 6（802.11ax）+ 蓝牙 5.x 方案，大量
+用于廉价 USB 网卡。本仓库覆盖的是 USB 接口版本，常见别名为 88M80 或
+AIC8800M80（"M" 表示带 MCU 的变体）。
 
-| State | USB VID:PID |
+关键标识：
+
+| 状态 | USB VID:PID |
 |---|---|
-| Storage mode (initial) | `1111:1111` |
-| WiFi mode (after first switch) | `a69c:8d80` |
-| WiFi+BT mode (after driver init) | `a69c:8d81` |
+| 存储模式（初始） | `1111:1111` |
+| WiFi 模式（首次切换后） | `a69c:8d80` |
+| WiFi+BT 模式（驱动初始化后） | `a69c:8d81` |
 
-## The problem
+## 问题
 
-When you plug one of these dongles into a Linux machine, two things go wrong:
+1. **设备枚举为 USB 大容量存储**，VID:PID 为 `1111:1111`。内部虚拟光驱存放
+   Windows 驱动，而 `1111:1111` 不在 usb_modeswitch 数据库中，Linux 不会
+   自动切换。
+2. **驱动不启用蓝牙**。上游源码把蓝牙固件加载包在 `#if 0` 里，芯片永远收不到
+   BT 固件。结果是手动 insmod 驱动后只有 WiFi，没有 HCI 设备。
 
-1. **The device presents as USB mass storage** with VID:PID `1111:1111`.
-   It contains a virtual CD-ROM with Windows drivers. Linux does not know to
-   mode-switch it because `1111:1111` is not in the usb_modeswitch database.
+## 解决方案
 
-2. **The Linux driver (aic8800) does not enable Bluetooth**. The upstream
-   driver source has the BT firmware loading code disabled behind `#if 0`
-   preprocessor guards, so no BT firmware is ever uploaded to the chip.
+### 1. USB 模式切换（存储模式 → WiFi 模式）
 
-The result: even if you manually insmod the driver, you get WiFi but no
-Bluetooth HCI device.
+需要向设备的 mass storage 接口发送两条 SCSI vendor 命令：
 
-## The solution
+- 命令字节 `0xF3`（第一条）：让设备准备切换
+- 命令字节 `0xF2`（第二条）：执行切换
 
-Three categories of fixes, applied in order:
-
-### 1. USB mode switch (storage to WiFi)
-
-The dongle needs two SCSI vendor-specific commands sent to its mass storage
-interface to switch it into WiFi mode:
-
-- Command byte `0xF3` (first) -- prepares the device for mode switch
-- Command byte `0xF2` (second) -- executes the switch
-
-These are standard 31-byte USB Bulk-Only Transport (BOT) command block
-wrappers (CBW). The relevant bytes are at offset 15 (the actual vendor
-command) inside the CBW structure.
-
-The usb_modeswitch configuration encodes these as `MessageContent` and
-`MessageContent2`:
+两者都是标准 31 字节 USB Bulk-Only Transport（BOT）命令块封装（CBW），实际
+vendor 命令位于 CBW 内的偏移 15 处。usb_modeswitch 配置中编码为
+`MessageContent` / `MessageContent2`：
 
 ```
 MessageContent="555342438765432100000000000010fd0000000000000000000000000000f3"
 MessageContent2="555342438765432100000000000010fd0000000000000000000000000000f2"
 ```
 
-After the switch, the device re-enumerates as `a69c:8d80` and the aic8800
-kernel module binds to it.
+切换后设备以 `a69c:8d80` 重新枚举，aic8800 内核模块随后绑定。
 
-### 2. Enable BT patch table allocation and firmware upload
+### 2. 启用 BT patch table 分配与固件上传
 
-In `aic_compat_8800d80.c`, the function `aicfw_download_fw_8800d80()` has
-two code blocks disabled with `#if 0`:
+在 `aic_compat_8800d80.c` 的 `aicfw_download_fw_8800d80()` 中，有两段被
+`#if 0` 关闭的代码：
 
-**Block 1 (around line 389):** Allocates the BT patch table, reads chip
-revision info, and sets up base addresses for BT firmware (ADID and patch
-data). Without this, the driver has no BT patch table and skips all BT
-initialization.
+- **第 1 段（约第 389 行）**：分配 BT patch table、读取芯片版本信息、设置 BT
+  固件（ADID 与 patch 数据）的基地址。缺少这段，驱动拿不到 patch table，会
+  跳过全部 BT 初始化。
+- **第 2 段（约第 421 行）**：上传 BT ADID 文件、BT patch 二进制、扩展 patch
+  数据，并把 patch table 写入设备。这是真正的 BT 固件传输。
 
-**Block 2 (around line 421):** Uploads the BT ADID file, BT patch binary,
-extended patch data, and loads the patch table into the device. This is the
-actual BT firmware transfer. Without this, no BT firmware reaches the chip.
+两处 `#if 0` 均改为 `#if 1`。
 
-Both `#if 0` guards are changed to `#if 1`.
+### 3. 强制使用 H 变体 FMAC 固件
 
-### 3. Force H-variant FMAC firmware
+同一函数中，WiFi 固件由 `IS_CHIP_ID_H()` 在两个文件间选择：
 
-In the same function, the WiFi firmware selection uses `IS_CHIP_ID_H()` to
-decide between two firmware files:
+- `fmacfw_8800d80_h_u02.bin`：H 变体，是 **WiFi+BT combo** 固件
+- `fmacfw_8800d80_u02.bin`：标准变体，**仅 WiFi**
 
-- `fmacfw_8800d80_h_u02.bin` -- the "H" variant, which is the **combo**
-  WiFi+BT firmware
-- `fmacfw_8800d80_u02.bin` -- the standard variant, which is **WiFi-only**
+这些网卡上 `IS_CHIP_ID_H()` 判断失败，但它们需要 combo 固件。修复方式是把
+条件改为 `if (1)`，始终加载 H 变体。
 
-The `IS_CHIP_ID_H()` check fails on these dongles despite them needing the
-combo firmware. The fix replaces the conditional with `if (1)` to always
-load the H-variant combo firmware.
+### 4. 增加 BT 上电延时
 
-### 4. Add BT power-on delay
+上传 BT 固件并写入 patch table 后，驱动会立即启动 combo WiFi 固件。部分芯片
+上 BT 子系统需要时间稳定，因此在 `aicbt_patch_table_load()` 之后加入
+`mdelay(100)`，与 x2 变体驱动的行为一致。
 
-After uploading BT firmware and loading the patch table, the driver
-immediately proceeds to start the combo WiFi firmware. On some chips,
-the BT subsystem needs time to settle. The fix adds `mdelay(100)` after
-`aicbt_patch_table_load()`, matching the behavior of the x2 variant
-driver.
+**重要提示：** 蓝牙模式必须保持 `AICBT_BTMODE_BT_ONLY_COANT`（值 5）。尽管
+名字带 "ONLY"，该模式在共用天线的 USB 网卡上才是 WiFi+BT 共存正确的取值。
+改成 `AICBT_BTMODE_BT_WIFI_COMBO`（值 1）会导致蓝牙射频完全无输出 —— HCI
+命令能成功，但没有任何射频活动。本仓库内置的 `dkms-source` 已默认为 COANT。
 
-**Note:** The upstream default BT mode `AICBT_BTMODE_BT_ONLY_COANT`
-(value 5) is correct and must not be changed. Despite the name, this
-mode works correctly for WiFi+BT coexistence on USB dongles with a
-shared antenna. Changing it to `AICBT_BTMODE_BT_WIFI_COMBO` (value 1)
-causes the BT radio to be completely non-functional.
+## USB 设备生命周期
 
-## USB device lifecycle
-
-When everything is working, the device transitions through three states:
+一切正常时，设备依次经历三种状态：
 
 ```
-1111:1111  (USB mass storage - virtual CD-ROM with Windows drivers)
+1111:1111  （USB 大容量存储 - 内含 Windows 驱动的虚拟光驱）
     |
-    | <-- usb_modeswitch sends 0xF3 then 0xF2 via SCSI vendor commands
+    | <-- usb_modeswitch 通过 SCSI vendor 命令依次发送 0xF3、0xF2
     v
-a69c:8d80  (WiFi device - aic8800 driver binds, uploads firmware)
+a69c:8d80  （WiFi 设备 - aic8800 驱动绑定并上传固件）
     |
-    | <-- Driver uploads BT firmware, device re-enumerates
+    | <-- 驱动上传 BT 固件，设备重新枚举
     v
-a69c:8d81  (WiFi+BT device - wlan and hci interfaces both available)
+a69c:8d81  （WiFi+BT 设备 - wlan 与 hci 接口同时可用）
 ```
 
-## Repository structure
+## 仓库结构
 
 ```
 patches/
     01-enable-bt-patch-table-and-firmware.patch
-        Three hunks in aic_compat_8800d80.c:
-        - #if 0 -> #if 1  (BT patch table allocation)
-        - #if 0 -> #if 1  (BT firmware upload)
-        - IS_CHIP_ID_H() -> 1  (force combo firmware)
+        aic_compat_8800d80.c 中的三个 hunk：
+        - #if 0 -> #if 1  （BT patch table 分配）
+        - #if 0 -> #if 1  （BT 固件上传）
+        - IS_CHIP_ID_H() -> 1  （强制 combo 固件）
     03-add-bt-poweron-delay.patch
-        One hunk in aic_compat_8800d80.c:
-        - Adds mdelay(100) after aicbt_patch_table_load()
+        aic_compat_8800d80.c 中的一个 hunk：
+        - 在 aicbt_patch_table_load() 后加入 mdelay(100)
 config/
     40-aic8800-modeswitch.rules
-        udev rule that triggers the systemd service on plug-in
+        插入设备时触发 systemd 服务的 udev 规则
     aic8800-modeswitch@.service
-        systemd template service for mode switching
+        用于模式切换的 systemd 模板服务
 aic8800-modeswitch.sh
-    Mode switch script (unbinds usb-storage, sends dual SCSI commands,
-    falls back to USB rebind if needed; resolves usb_modeswitch via PATH)
+    模式切换脚本（解绑 usb-storage、发送两条 SCSI 命令，
+    必要时回退到 USB 重新绑定；通过 PATH 解析 usb_modeswitch）
 install.sh
-    Automated installer (bootstrap DKMS source if missing, apply patches,
-    rebuild DKMS, install configs)
+    自动安装器（缺少 DKMS 源码时自动引导、打补丁、重建 DKMS、安装配置）
 dkms-source/
-    Full upstream driver source, used as-is on distributions without an
-    aic8800 package and carrying the Debian 13 adaptations
+    完整上游驱动源码，供没有 aic8800 包的发行版直接使用，
+    并已包含 Debian 13 适配
 docs/
-    debian13.md - Debian 13 installation, verification and rollback notes
+    debian13.md - Debian 13 安装、验证与回滚说明
 ```
 
-## Installation
+## 安装
 
-### Prerequisites
+### 前置条件
 
-- The `aic8800` DKMS driver package must be installed. On Arch Linux, this
-  is typically the `aic8800-dkms` AUR package, which places the source at
-  `/usr/src/aic8800-1.0.0/`.
-- `usb_modeswitch` must be installed.
-- `dkms` and kernel headers for your running kernel must be installed.
+- **Arch Linux**：通常安装 `aic8800-dkms`（AUR），源码位于
+  `/usr/src/aic8800-1.0.0/`
+- **Debian 13 (trixie)**：仓库中没有对应包，需用 `dkms-source/` 自建，
+  详见 [docs/debian13.md](docs/debian13.md)
+- 已安装 `usb_modeswitch`、`dkms` 以及当前内核的内核头文件
 
-### Automated install
+### 自动安装
 
 ```bash
 git clone https://github.com/ademasi/aic8800d80-wifi-bt-linux.git
@@ -180,18 +154,21 @@ cd aic8800d80-wifi-bt-linux
 sudo ./install.sh
 ```
 
-Then unplug and re-plug the dongle.
+若 `/usr/src/aic8800-1.0.0` 不存在，`install.sh` 会先调用
+`dkms-source/install.sh` 自动建立 DKMS 源码树。
 
-### Manual install
+完成后拔插网卡。
 
-1. Apply the patches:
+### 手动安装
+
+1. 应用补丁：
 
 ```bash
 sudo patch -p1 -d /usr/src/aic8800-1.0.0 < patches/01-enable-bt-patch-table-and-firmware.patch
 sudo patch -p1 -d /usr/src/aic8800-1.0.0 < patches/03-add-bt-poweron-delay.patch
 ```
 
-2. Rebuild the DKMS module:
+2. 重建 DKMS 模块：
 
 ```bash
 sudo dkms remove aic8800/1.0.0 -k "$(uname -r)" 2>/dev/null || true
@@ -199,13 +176,13 @@ sudo dkms build aic8800/1.0.0 -k "$(uname -r)"
 sudo dkms install aic8800/1.0.0 -k "$(uname -r)"
 ```
 
-3. Install the mode switch script:
+3. 安装模式切换脚本：
 
 ```bash
 sudo install -m 755 aic8800-modeswitch.sh /usr/local/bin/aic8800-modeswitch
 ```
 
-4. Install the systemd service and udev rule:
+4. 安装 systemd 服务与 udev 规则：
 
 ```bash
 sudo cp config/aic8800-modeswitch@.service /etc/systemd/system/
@@ -214,43 +191,41 @@ sudo systemctl daemon-reload
 sudo udevadm control --reload-rules
 ```
 
-5. Unplug and re-plug the dongle.
+5. 拔插网卡。
 
 ## Debian 13 (trixie)
 
-Debian 13 ships no `aic8800-dkms` package, so `dkms-source/` is the install path
-there. The bundled tree already carries the kernel 6.12 compatibility fix and
-the `AICBT_BTMODE_BT_ONLY_COANT` setting, and both `install.sh` and the mode
-switch script adapt to Debian's paths:
+Debian 13 没有 `aic8800-dkms` 包，`dkms-source/` 就是该发行版的安装路径。
+仓库已内置内核 6.12 兼容修复与 `AICBT_BTMODE_BT_ONLY_COANT` 设置，
+`install.sh` 与模式切换脚本也会自动适配 Debian 的路径：
 
 ```bash
 sudo apt install dkms build-essential linux-headers-$(uname -r) patch usb-modeswitch
-cd dkms-source && sudo ./install.sh    # bootstraps /usr/src/aic8800-1.0.0
-cd .. && sudo ./install.sh             # patches, DKMS rebuild, udev/systemd
+cd dkms-source && sudo ./install.sh    # 建立 /usr/src/aic8800-1.0.0
+cd .. && sudo ./install.sh             # 打补丁、重建 DKMS、安装 udev/systemd
 ```
 
-See [docs/debian13.md](docs/debian13.md) for verification, troubleshooting and
-rollback.
+验证、排错与回滚命令见 [docs/debian13.md](docs/debian13.md)。
 
-## Verification
+## 验证
 
-After plugging in the dongle, check that everything is working:
+插入网卡后检查：
 
 ```bash
-# The device should show as a69c:8d81 (not 1111:1111 or a69c:8d80)
+# 应显示 a69c:8d81（而不是 1111:1111 或 a69c:8d80）
 lsusb | grep -i a69c
 
-# A wireless interface should appear
+# 应出现无线网卡接口
 ip link show
 
-# A Bluetooth HCI device should appear
-hciconfig -a
+# 应出现蓝牙 HCI 设备
+ls /sys/class/bluetooth/
 
-# Check kernel log for firmware loading messages
-dmesg | tail -50
+# 查看内核日志中的固件加载信息
+sudo dmesg | tail -50
 ```
 
-Expected `dmesg` output includes lines like:
+期望在 `dmesg` 中看到类似输出：
 
 ```
 ### Upload fw_patch_table_8800d80_u02.bin ...
@@ -258,52 +233,84 @@ Expected `dmesg` output includes lines like:
 aicbt_patch_table_load bt btmode[4]:5
 ```
 
-The `btmode[4]:5` confirms the driver is using `AICBT_BTMODE_BT_ONLY_COANT`
-(value 5) for chip index 4 (AIC8800D80).
+`btmode[4]:5` 说明驱动对芯片索引 4（AIC8800D80）使用了
+`AICBT_BTMODE_BT_ONLY_COANT`（值 5）。
 
-## Troubleshooting
+## 蓝牙扫描
 
-### Device stays as 1111:1111
+```bash
+# 列出可用控制器
+bluetoothctl list
 
-- Verify usb_modeswitch is installed: `which usb_modeswitch`
-- Check the udev rule: `cat /etc/udev/rules.d/40-aic8800-modeswitch.rules`
-- Check the systemd service: `systemctl status 'aic8800-modeswitch@*'`
-- Try manual mode switch: `sudo /usr/local/bin/aic8800-modeswitch`
-- Check `dmesg` and `journalctl -u 'aic8800-modeswitch@*'` for errors
+# 在 AIC8800 控制器（hci1）上做 10 秒 LE 扫描
+sudo btmgmt --index 1 find -l
 
-### WiFi works but no Bluetooth
+# 在 AIC8800 控制器上做经典 BR/EDR 搜索
+sudo btmgmt --index 1 find -b
 
-- Verify the patches were applied: look for `#if 1` at the locations
-  described above in the DKMS source
-- Check `dmesg` for BT-related messages. You should see patch table and
-  ADID/patch firmware uploads
-- Verify btmode: look for `btmode[4]:5` in dmesg (not `btmode[4]:1`)
-- Make sure the device reaches `a69c:8d81` (not stuck at `a69c:8d80`)
+# 使用 bluetoothctl 交互扫描
+bluetoothctl
+  select 68:8F:C9:46:D0:47
+  scan on
+```
 
-### Module fails to build
+## 排错
 
-- Ensure kernel headers are installed for your running kernel
-- Check `dkms status` for build errors
-- Review the build log: `sudo dkms build aic8800/1.0.0 -k "$(uname -r)" 2>&1`
+### 设备一直是 1111:1111
 
-### Device works but disconnects randomly
+- 确认已安装 usb_modeswitch：`command -v usb_modeswitch`（Debian 位于 `/usr/sbin`）
+- 检查 udev 规则：`cat /etc/udev/rules.d/40-aic8800-modeswitch.rules`
+- 检查服务状态：`systemctl status 'aic8800-modeswitch@*'`
+- 手动执行：`sudo /usr/local/bin/aic8800-modeswitch`
+- 查看日志：`journalctl -u 'aic8800-modeswitch@*'`
 
-- This is typically a USB power management issue. Disable autosuspend:
-  ```bash
-  echo -1 | sudo tee /sys/module/usbcore/parameters/autosuspend
-  ```
-- Or add a udev rule to disable autosuspend for this device specifically.
+### WiFi 可用但没有蓝牙
 
-## Upstream driver
+- 确认补丁已生效：在 DKMS 源码中对应位置应是 `#if 1`
+- 查看 `dmesg` 中是否有 patch table、ADID 与 patch 固件上传记录
+- 确认 btmode 为 5：`dmesg | grep btmode` 应出现 `btmode[4]:5`，而不是 `btmode[4]:1`
+- 确认设备已到达 `a69c:8d81`（未停在 `a69c:8d80`）
 
-The upstream driver source is at:
+### 模块编译失败
+
+- 确认已安装当前内核的内核头文件
+- 查看 `dkms status` 的构建结果
+- 阅读构建日志：`sudo dkms build aic8800/1.0.0 -k "$(uname -r)" 2>&1`
+- Debian 13 内核 6.12 的已知兼容问题见 [docs/debian13.md](docs/debian13.md)
+
+### 能用但会随机断开
+
+通常是 USB 电源管理问题，关闭 autosuspend：
+
+```bash
+echo -1 | sudo tee /sys/module/usbcore/parameters/autosuspend
+```
+
+也可为这块设备单独添加禁用 autosuspend 的 udev 规则。
+
+### 手动 USB 电源循环
+
+若自动切换失败（设备停在 `1111:1111`），可通过 sysfs 重新上下电：
+
+```bash
+# 找到 USB 设备（留意 1111:1111 或 a69c:8d80）
+lsusb
+
+# 取消授权再重新授权（把 3-2 换成实际的 bus-port）
+echo 0 | sudo tee /sys/bus/usb/devices/3-2/authorized
+sleep 2
+echo 1 | sudo tee /sys/bus/usb/devices/3-2/authorized
+```
+
+## 上游驱动
+
+上游驱动源码：
 https://github.com/shenmintao/aic8800d80
 
-These patches are against the version packaged in the Arch Linux AUR as
-`aic8800-dkms`, installed to `/usr/src/aic8800-1.0.0/`.
+本仓库的补丁针对 Arch Linux AUR 中 `aic8800-dkms` 打包的版本（安装到
+`/usr/src/aic8800-1.0.0/`）。
 
-## License
+## 许可
 
-The driver patches modify GPL-licensed kernel module source code from AIC
-Semiconductors. The configuration files and install script in this repository
-are provided under the same license as the upstream driver.
+驱动补丁修改的是 AIC 半导体提供的 GPL 内核模块源码。本仓库中的配置文件与
+安装脚本沿用上游驱动的同一许可证。
