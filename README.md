@@ -9,11 +9,36 @@
 虚拟光驱）；完成模式切换后，上游 Linux 驱动也只启用 WiFi —— 蓝牙相关代码
 在固件加载器里被 `#if 0` 死代码关闭了。
 
-本仓库包含三部分：
+## 本仓库的主要修改
 
-- **usb_modeswitch 配置**：把设备从存储模式切换到 WiFi+BT 模式
-- **udev 规则**：插拔时自动触发模式切换
-- **驱动补丁**：为 aic8800 DKMS 源码启用蓝牙固件加载并选择正确的 combo 固件
+### WiFi + 蓝牙共存（沿用上游的 BT 修复工作）
+
+| 修复 | 内容 |
+|---|---|
+| USB 模式切换 | 把设备从 `1111:1111` 存储模式切到 `a69c:8d80`；脚本发送两条 SCSI vendor 命令（`0xF3`、`0xF2`），udev 规则在插入时自动触发 |
+| 启用蓝牙固件加载 | `aic_compat_8800d80.c` 中两处 `#if 0` 改为 `#if 1`，恢复 BT patch table 分配与 BT 固件上传 |
+| 强制 combo 固件 | `IS_CHIP_ID_H()` 在这些网卡上判断失败，改为始终加载 H 变体 `fmacfw_8800d80_h_u02.bin`（WiFi+BT combo） |
+| BT 上电延时 | BT patch table 加载后加入 `mdelay(100)`，等待 BT 子系统就绪 |
+| btmode 取值 | 默认保持 `AICBT_BTMODE_BT_ONLY_COANT`(5)；`AICBT_BTMODE_BT_WIFI_COMBO`(1) 会让 BT 射频完全无输出 |
+
+### Debian 13 (trixie) 适配（本分支新增）
+
+| 适配 | 内容 |
+|---|---|
+| Linux 6.12 编译 | `cfg80211_ops::set_monitor_channel` 自 6.12 起为三参数签名，原代码按 6.13 判断，在 Debian 13 上触发 `-Wincompatible-pointer-types` 致命错误；判断已改为 `6.12.0` |
+| usb_modeswitch 路径 | Debian 将其装在 `/usr/sbin`，脚本改为先按 `PATH` 解析、再回退 `/usr/sbin` |
+| 安装自动化 | Debian 没有 `aic8800-dkms` 包；`install.sh` 在 `/usr/src/aic8800-1.0.0` 缺失时自动调用 `dkms-source/install.sh` 引导 |
+| 中文文档 | 默认 README 为中文（英文见 [README.en.md](README.en.md)）；另有 [docs/debian13.md](docs/debian13.md)（安装、验证、回滚）与「内核升级后 DKMS 重建」排错条目 |
+
+完整实现细节见下方各章节。
+
+## 来源与致谢
+
+- 驱动源码来自 [shenmintao/aic8800d80](https://github.com/shenmintao/aic8800d80)，其上游为 AIC 半导体发布的 GPL 内核模块源码。
+- Arch Linux 打包参考 AUR 的 `aic8800-dkms`，本仓库补丁以 `/usr/src/aic8800-1.0.0/` 为目标路径。
+- 模式切换依赖 [usb_modeswitch](https://www.draisberghof.de/usb_modeswitch/) 项目。
+- 感谢 [Alexandre DeMasi](https://github.com/ademasi) 完成最初的 BT 修复工作（[aic8800d80-wifi-bt-linux](https://github.com/ademasi/aic8800d80-wifi-bt-linux)），本仓库在其基础上增加 Debian 13 支持与中文文档。
+- 本 Debian 13 分支仓库：[lys2356/aic8800d80-wifi-bt-linux-debian13](https://github.com/lys2356/aic8800d80-wifi-bt-linux-debian13)。
 
 ## 硬件
 
@@ -256,6 +281,33 @@ bluetoothctl
 
 ## 排错
 
+### 内核升级后 WiFi（或蓝牙）消失
+
+症状：重启前一切正常，升级内核并重启后 `lsusb` 显示设备停在 `a69c:8d80`，
+`ip link` 里没有 `wlan`，`lsmod | grep aic` 为空。
+
+原因：DKMS 只为旧内核构建过模块，当前内核里没有 `aic8800_fdrv` / `aic_load_fw`。
+
+```bash
+# 1. 确认当前内核的构建记录（应包含 $(uname -r) 且为 installed）
+/usr/sbin/dkms status | grep aic8800
+
+# 2. 为当前内核重建并安装
+sudo /usr/sbin/dkms install aic8800/1.0.0 -k "$(uname -r)"
+
+# 3. 拔插网卡，或手动加载模块
+sudo modprobe aic_load_fw aic8800_fdrv
+```
+
+构建若失败，查看日志：
+
+```bash
+sudo grep -E 'error:' /var/lib/dkms/aic8800/1.0.0/build/make.log
+```
+
+每次内核升级后都建议自检一次，记录缺失时用
+`sudo /usr/sbin/dkms autoinstall -k "$(uname -r)"` 补齐。
+
 ### 设备一直是 1111:1111
 
 - 确认已安装 usb_modeswitch：`command -v usb_modeswitch`（Debian 位于 `/usr/sbin`）
@@ -301,14 +353,6 @@ echo 0 | sudo tee /sys/bus/usb/devices/3-2/authorized
 sleep 2
 echo 1 | sudo tee /sys/bus/usb/devices/3-2/authorized
 ```
-
-## 上游驱动
-
-上游驱动源码：
-https://github.com/shenmintao/aic8800d80
-
-本仓库的补丁针对 Arch Linux AUR 中 `aic8800-dkms` 打包的版本（安装到
-`/usr/src/aic8800-1.0.0/`）。
 
 ## 许可
 

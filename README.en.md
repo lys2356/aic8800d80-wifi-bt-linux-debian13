@@ -10,13 +10,36 @@ Windows drivers, and even after mode-switching, the upstream Linux driver only
 enables WiFi -- Bluetooth is silently disabled by dead code paths in the
 firmware loader.
 
-This repository provides:
+## What this repository changes
 
-- **usb_modeswitch** configuration to transform the device from storage mode
-  to WiFi+BT mode
-- **udev rule** to trigger mode-switching automatically on plug-in
-- **Driver patches** for the aic8800 DKMS source that enable Bluetooth
-  firmware loading and select the correct combo firmware
+### WiFi + Bluetooth coexistence (carried over from the upstream BT fix)
+
+| Fix | Detail |
+|---|---|
+| USB mode switch | Moves the device from `1111:1111` storage mode to `a69c:8d80`; the script sends two SCSI vendor commands (`0xF3`, `0xF2`) and a udev rule triggers it on plug-in |
+| Bluetooth firmware loading | Two `#if 0` blocks in `aic_compat_8800d80.c` changed to `#if 1`, restoring BT patch table allocation and BT firmware upload |
+| Combo firmware | `IS_CHIP_ID_H()` fails on these dongles; the driver now always loads the H variant `fmacfw_8800d80_h_u02.bin` (WiFi+BT combo) |
+| BT power-on delay | `mdelay(100)` after the BT patch table is written, so the BT subsystem can settle |
+| btmode value | Kept at `AICBT_BTMODE_BT_ONLY_COANT` (5); `AICBT_BTMODE_BT_WIFI_COMBO` (1) leaves the BT radio completely silent |
+
+### Debian 13 (trixie) support (added by this branch)
+
+| Adaptation | Detail |
+|---|---|
+| Linux 6.12 build | `cfg80211_ops::set_monitor_channel` takes three arguments since 6.12, but the code used a 6.13 guard, which is a fatal `-Wincompatible-pointer-types` error on Debian 13; the guard now reads `6.12.0` |
+| usb_modeswitch path | Debian installs it in `/usr/sbin`; the script resolves it via `PATH` and falls back to `/usr/sbin` |
+| Install automation | Debian has no `aic8800-dkms` package; `install.sh` bootstraps `/usr/src/aic8800-1.0.0` from `dkms-source/` when it is missing |
+| Chinese docs | The default README is Chinese (English in [README.en.md](README.en.md)), plus [docs/debian13.md](docs/debian13.md) and a troubleshooting entry for rebuilding DKMS after a kernel upgrade |
+
+See the sections below for implementation details.
+
+## Sources and credits
+
+- Driver source: [shenmintao/aic8800d80](https://github.com/shenmintao/aic8800d80), whose upstream is the GPL kernel module source published by AIC Semiconductors.
+- Packaging reference: the `aic8800-dkms` package in the Arch Linux AUR; the patches target `/usr/src/aic8800-1.0.0/`.
+- Mode switching relies on the [usb_modeswitch](https://www.draisberghof.de/usb_modeswitch/) project.
+- Thanks to [Alexandre DeMasi](https://github.com/ademasi) for the original BT fix ([aic8800d80-wifi-bt-linux](https://github.com/ademasi/aic8800d80-wifi-bt-linux)); this branch adds Debian 13 support and Chinese documentation on top of it.
+- Debian 13 branch: [lys2356/aic8800d80-wifi-bt-linux-debian13](https://github.com/lys2356/aic8800d80-wifi-bt-linux-debian13).
 
 ## The hardware
 
@@ -265,6 +288,35 @@ The `btmode[4]:5` confirms the driver is using `AICBT_BTMODE_BT_ONLY_COANT`
 
 ## Troubleshooting
 
+### WiFi (or Bluetooth) disappears after a kernel upgrade
+
+Symptom: everything worked before the reboot, but after a kernel upgrade `lsusb`
+reports the device stuck at `a69c:8d80`, `ip link` shows no `wlan`, and
+`lsmod | grep aic` is empty.
+
+Cause: DKMS built the modules only for the previous kernel, so the running kernel
+has no `aic8800_fdrv` / `aic_load_fw`.
+
+```bash
+# 1. Check the build record for the running kernel (should list it as installed)
+/usr/sbin/dkms status | grep aic8800
+
+# 2. Rebuild and install for the running kernel
+sudo /usr/sbin/dkms install aic8800/1.0.0 -k "$(uname -r)"
+
+# 3. Replug the dongle, or load the modules manually
+sudo modprobe aic_load_fw aic8800_fdrv
+```
+
+If the build fails, inspect the log:
+
+```bash
+sudo grep -E 'error:' /var/lib/dkms/aic8800/1.0.0/build/make.log
+```
+
+Re-check after every kernel upgrade and fill the gap with
+`sudo /usr/sbin/dkms autoinstall -k "$(uname -r)"` when the entry is missing.
+
 ### Device stays as 1111:1111
 
 - Verify usb_modeswitch is installed: `which usb_modeswitch`
@@ -295,14 +347,6 @@ The `btmode[4]:5` confirms the driver is using `AICBT_BTMODE_BT_ONLY_COANT`
   echo -1 | sudo tee /sys/module/usbcore/parameters/autosuspend
   ```
 - Or add a udev rule to disable autosuspend for this device specifically.
-
-## Upstream driver
-
-The upstream driver source is at:
-https://github.com/shenmintao/aic8800d80
-
-These patches are against the version packaged in the Arch Linux AUR as
-`aic8800-dkms`, installed to `/usr/src/aic8800-1.0.0/`.
 
 ## License
 
