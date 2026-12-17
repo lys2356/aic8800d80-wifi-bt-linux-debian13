@@ -29,6 +29,7 @@ firmware loader.
 | Linux 6.12 build | `cfg80211_ops::set_monitor_channel` takes three arguments since 6.12, but the code used a 6.13 guard, which is a fatal `-Wincompatible-pointer-types` error on Debian 13; the guard now reads `6.12.0` |
 | usb_modeswitch path | Debian installs it in `/usr/sbin`; the script resolves it via `PATH` and falls back to `/usr/sbin` |
 | Install automation | Debian has no `aic8800-dkms` package; `install.sh` bootstraps `/usr/src/aic8800-1.0.0` from `dkms-source/` when it is missing |
+| Kernel-upgrade rebuilds | `dkms.conf` passes `KVER=$kernelver` and `drivers/aic8800/Makefile` prefers it, so DKMS no longer stamps modules for a new kernel with the old kernel's vermagic while the old one is still booted |
 | Chinese docs | The default README is Chinese (English in [README.en.md](README.en.md)), plus [docs/debian13.md](docs/debian13.md) and a troubleshooting entry for rebuilding DKMS after a kernel upgrade |
 
 See the sections below for implementation details.
@@ -294,17 +295,35 @@ Symptom: everything worked before the reboot, but after a kernel upgrade `lsusb`
 reports the device stuck at `a69c:8d80`, `ip link` shows no `wlan`, and
 `lsmod | grep aic` is empty.
 
-Cause: DKMS built the modules only for the previous kernel, so the running kernel
-has no `aic8800_fdrv` / `aic_load_fw`.
+Two possible causes:
+
+1. **DKMS built nothing for the new kernel** -- `/usr/sbin/dkms status | grep aic8800`
+   has no entry for the running kernel.
+2. **The build used the wrong kernel headers** (older installs) -- `dkms status`
+   shows the module as installed, but its vermagic is the previous kernel: DKMS
+   builds for the new kernel while the old one is still booted, and the original
+   driver Makefile picked headers with `uname -r`. This repository fixes it
+   (`dkms.conf` passes `KVER=$kernelver`, and the Makefile prefers it).
 
 ```bash
-# 1. Check the build record for the running kernel (should list it as installed)
+# 1. Check the build record (should have an installed entry for the running kernel)
 /usr/sbin/dkms status | grep aic8800
 
-# 2. Rebuild and install for the running kernel
-sudo /usr/sbin/dkms install aic8800/1.0.0 -k "$(uname -r)"
+# 2. Check that the module vermagic matches the running kernel
+/usr/sbin/modinfo -F vermagic "/lib/modules/$(uname -r)/updates/dkms/aic_load_fw.ko.xz"
+```
 
-# 3. Replug the dongle, or load the modules manually
+If the vermagic differs, or the DKMS entry is missing, rebuild:
+
+```bash
+# Older installs: sync the build fix from this repository first
+sudo cp dkms-source/dkms.conf /usr/src/aic8800-1.0.0/dkms.conf
+sudo cp dkms-source/drivers/aic8800/Makefile /usr/src/aic8800-1.0.0/drivers/aic8800/Makefile
+
+sudo /usr/sbin/dkms build aic8800/1.0.0 -k "$(uname -r)" --force
+sudo /usr/sbin/dkms install aic8800/1.0.0 -k "$(uname -r)" --force
+
+# Replug the dongle, or load the modules manually
 sudo modprobe aic_load_fw aic8800_fdrv
 ```
 

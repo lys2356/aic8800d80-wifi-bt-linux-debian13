@@ -28,6 +28,7 @@
 | Linux 6.12 编译 | `cfg80211_ops::set_monitor_channel` 自 6.12 起为三参数签名，原代码按 6.13 判断，在 Debian 13 上触发 `-Wincompatible-pointer-types` 致命错误；判断已改为 `6.12.0` |
 | usb_modeswitch 路径 | Debian 将其装在 `/usr/sbin`，脚本改为先按 `PATH` 解析、再回退 `/usr/sbin` |
 | 安装自动化 | Debian 没有 `aic8800-dkms` 包；`install.sh` 在 `/usr/src/aic8800-1.0.0` 缺失时自动调用 `dkms-source/install.sh` 引导 |
+| 内核升级重建 | `dkms.conf` 传入 `KVER=$kernelver`、`drivers/aic8800/Makefile` 优先使用该值，避免 DKMS 在系统仍运行旧内核时为升级后的内核构建出旧 vermagic 的模块 |
 | 中文文档 | 默认 README 为中文（英文见 [README.en.md](README.en.md)）；另有 [docs/debian13.md](docs/debian13.md)（安装、验证、回滚）与「内核升级后 DKMS 重建」排错条目 |
 
 完整实现细节见下方各章节。
@@ -286,16 +287,34 @@ bluetoothctl
 症状：重启前一切正常，升级内核并重启后 `lsusb` 显示设备停在 `a69c:8d80`，
 `ip link` 里没有 `wlan`，`lsmod | grep aic` 为空。
 
-原因：DKMS 只为旧内核构建过模块，当前内核里没有 `aic8800_fdrv` / `aic_load_fw`。
+两种原因：
+
+1. **DKMS 没有为新内核构建模块** —— `/usr/sbin/dkms status | grep aic8800`
+   里没有当前内核那一行。
+2. **构建用错了内核头文件**（旧版本安装）—— `dkms status` 显示已安装，但模块
+   的 vermagic 是旧内核：DKMS 在安装新内核时、系统仍运行旧内核就触发构建，
+   而原驱动 Makefile 用 `uname -r` 决定头文件。本仓库已修复（`dkms.conf`
+   传入 `KVER=$kernelver`，`Makefile` 优先使用它）。
 
 ```bash
-# 1. 确认当前内核的构建记录（应包含 $(uname -r) 且为 installed）
+# 1. 查构建记录（应有当前内核的 installed 行）
 /usr/sbin/dkms status | grep aic8800
 
-# 2. 为当前内核重建并安装
-sudo /usr/sbin/dkms install aic8800/1.0.0 -k "$(uname -r)"
+# 2. 查模块 vermagic 是否与当前内核一致
+/usr/sbin/modinfo -F vermagic "/lib/modules/$(uname -r)/updates/dkms/aic_load_fw.ko.xz"
+```
 
-# 3. 拔插网卡，或手动加载模块
+vermagic 不一致，或 dkms 里缺少当前内核时，重建：
+
+```bash
+# 旧安装先同步本仓库的构建修复
+sudo cp dkms-source/dkms.conf /usr/src/aic8800-1.0.0/dkms.conf
+sudo cp dkms-source/drivers/aic8800/Makefile /usr/src/aic8800-1.0.0/drivers/aic8800/Makefile
+
+sudo /usr/sbin/dkms build aic8800/1.0.0 -k "$(uname -r)" --force
+sudo /usr/sbin/dkms install aic8800/1.0.0 -k "$(uname -r)" --force
+
+# 拔插网卡，或手动加载模块
 sudo modprobe aic_load_fw aic8800_fdrv
 ```
 
