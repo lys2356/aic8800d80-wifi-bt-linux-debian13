@@ -1,0 +1,103 @@
+name: Build and release .deb
+
+on:
+  push:
+    branches: [debian13]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      kver:
+        description: "Kernel version (KVER) to build for, e.g. 6.12.123+deb13-amd64 (empty = latest Debian 13 headers)"
+        required: false
+        type: string
+      release_tag:
+        description: "Create/update a GitHub Release with this tag (empty = build and upload artifact only)"
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container: debian:trixie
+    timeout-minutes: 30
+    steps:
+      - name: Install build dependencies
+        env:
+          INPUT_KVER: ${{ inputs.kver }}
+        run: |
+          set -eux
+          export DEBIAN_FRONTEND=noninteractive
+          headers="linux-headers-amd64"
+          if [ -n "$INPUT_KVER" ]; then
+            headers="linux-headers-$INPUT_KVER"
+          fi
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            build-essential "$headers" patch xz-utils kmod git ca-certificates
+
+      - uses: actions/checkout@v4
+
+      - name: Determine target kernel version
+        id: kver
+        env:
+          INPUT_KVER: ${{ inputs.kver }}
+        run: |
+          set -euo pipefail
+          kver="$INPUT_KVER"
+          if [ -z "$kver" ]; then
+            kver="$(for d in /lib/modules/*/; do
+              if [ -e "${d}build" ]; then basename "$d"; fi
+            done | sort -V | tail -n1)"
+          fi
+          if [ -z "$kver" ] || [ ! -e "/lib/modules/$kver/build" ]; then
+            echo "ERROR: kernel headers for '${kver:-<none>}' not found" >&2
+            exit 1
+          fi
+          echo "kver=$kver" >> "$GITHUB_OUTPUT"
+          echo "Building for $kver"
+
+      - name: Build .deb
+        env:
+          KVER: ${{ steps.kver.outputs.kver }}
+        run: ./deb/build.sh "$KVER"
+
+      - name: Generate checksums
+        run: |
+          set -euo pipefail
+          cd dist
+          sha256sum *.deb > SHA256SUMS
+          sha256sum -c SHA256SUMS
+          cat SHA256SUMS
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: aic8800-d80-kmod-deb
+          path: |
+            dist/*.deb
+            dist/SHA256SUMS
+          if-no-files-found: error
+
+  release:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.release_tag != '')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: aic8800-d80-kmod-deb
+          path: dist
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ inputs.release_tag || github.ref_name }}
+          files: |
+            dist/*.deb
+            dist/SHA256SUMS
+          generate_release_notes: true
+          fail_on_unmatched_files: true

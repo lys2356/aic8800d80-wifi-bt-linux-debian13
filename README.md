@@ -30,7 +30,7 @@
 | 安装自动化 | Debian 没有 `aic8800-dkms` 包；`install.sh` 在 `/usr/src/aic8800-1.0.0` 缺失时自动调用 `dkms-source/install.sh` 引导 |
 | 内核升级重建 | `dkms.conf` 传入 `KVER=$kernelver`、`drivers/aic8800/Makefile` 优先使用该值，避免 DKMS 在系统仍运行旧内核时为升级后的内核构建出旧 vermagic 的模块 |
 | 中文文档 | 默认 README 为中文（英文见 [README.en.md](README.en.md)）；另有 [docs/debian13.md](docs/debian13.md)（安装、验证、回滚）与「内核升级后 DKMS 重建」排错条目 |
-| 免编译 deb 包 | `deb/build.sh` 生成预编译模块的 `.deb`（`aic8800-d80-kmod-<KVER>`），`dpkg -i` / `apt install` 直接安装，无需 DKMS 或内核头文件；内核升级后需重新构建，详见 [docs/deb-package.md](docs/deb-package.md) |
+| 免编译 deb 包 | `deb/build.sh` 生成预编译模块的 `.deb`（`aic8800-d80-kmod-<KVER>`），`dpkg -i` / `apt install` 直接安装，无需 DKMS 或内核头文件；也可从 GitHub Release 直接下载（GitHub Actions 自动构建）；内核升级后需重新构建，详见 [docs/deb-package.md](docs/deb-package.md) |
 
 完整实现细节见下方各章节。
 
@@ -156,6 +156,8 @@ aic8800-modeswitch.sh
     必要时回退到 USB 重新绑定；通过 PATH 解析 usb_modeswitch）
 install.sh
     自动安装器（缺少 DKMS 源码时自动引导、打补丁、重建 DKMS、安装配置）
+.github/
+    workflows/build-deb.yml - GitHub Actions 构建并在 Release 发布 .deb
 deb/
     build.sh - 构建预编译内核模块的 .deb（免编译安装）
 dkms-source/
@@ -164,6 +166,7 @@ dkms-source/
 docs/
     debian13.md - Debian 13 安装、验证与回滚说明
     deb-package.md - .deb 打包方案与使用说明
+    github-actions.md - GitHub Actions 构建与发布 .deb 说明
 ```
 
 ## 安装
@@ -191,7 +194,16 @@ sudo ./install.sh
 
 ### Debian 包（免编译安装）
 
-构建并安装预编译模块的 `.deb`（安装时无需 DKMS、编译器或内核头文件）：
+也可以直接从 GitHub Release 下载预编译包（GitHub Actions 在 Debian 13
+容器中自动构建，针对 Debian 13 当前稳定内核）：
+
+```bash
+# Release 资产：aic8800-d80-kmod-<KVER>_1.0.0_amd64.deb 与 SHA256SUMS
+sha256sum -c SHA256SUMS
+sudo apt install ./aic8800-d80-kmod-*.deb
+```
+
+或本地构建并安装预编译模块的 `.deb`（安装时无需 DKMS、编译器或内核头文件）：
 
 ```bash
 ./deb/build.sh                          # 默认目标为当前内核
@@ -211,6 +223,12 @@ sudo dpkg -i dist/aic8800-d80-kmod-*.deb
   `sudo dkms remove aic8800/1.0.0 --all`
 
 设计细节见 [docs/deb-package.md](docs/deb-package.md)。
+
+GitHub Actions（`.github/workflows/build-deb.yml`）：push `debian13` / PR
+仅构建验证并上传 artifact；推送 Tag `v*`（如 `v1.0.0`）自动创建/更新
+GitHub Release 并附 `.deb` 与 `SHA256SUMS`；也可在 Actions 页面手动触发
+（可选指定 `kver` 与 `release_tag`）。详见
+[docs/github-actions.md](docs/github-actions.md)。
 
 ### 手动安装
 

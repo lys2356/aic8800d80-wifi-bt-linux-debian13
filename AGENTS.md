@@ -62,6 +62,15 @@ source copy, needs kernel headers only at build time, and the package
 installs with `sudo dpkg -i` (no DKMS at install time). Rebuild for each
 new kernel. See [`docs/deb-package.md`](docs/deb-package.md).
 
+`.github/workflows/build-deb.yml` builds the same `.deb` on GitHub Actions
+inside a `debian:trixie` container (installs Debian 13 `linux-headers-amd64`;
+the runner kernel is unused): pushes to `debian13` / PRs build and upload the
+artifact, tag pushes `v*` (or a manual dispatch with `release_tag`) also
+publish the `.deb` and `SHA256SUMS` to a GitHub Release. See
+[`docs/github-actions.md`](docs/github-actions.md). Validate workflow changes
+with `bash -n` on the embedded `run` scripts; a real run requires pushing to
+GitHub.
+
 ## Architecture
 
 ### Three-layer fix

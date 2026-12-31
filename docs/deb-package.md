@@ -100,6 +100,20 @@ DEBIAN/control, postinst, prerm, postrm
 预编译包与内核版本强绑定：升级内核后需用新内核重新运行 `deb/build.sh`
 生成对应的新包；若希望内核升级自动重建，继续使用 DKMS 安装路径。
 
+## GitHub Actions 构建与发布
+
+仓库提供 `.github/workflows/build-deb.yml`，在 `debian:trixie` 容器中安装
+Debian 13 官方内核头文件（`linux-headers-amd64`）构建，并发布预编译包：
+
+- push `debian13` / PR：仅构建验证并上传 artifact（不发布）
+- push Tag `v*`（如 `v1.0.0`）：构建并创建/更新 GitHub Release，附 `.deb`
+  与 `SHA256SUMS`
+- `workflow_dispatch`：手动触发，可选输入 `kver`（指定 headers 版本）与
+  `release_tag`（填写则发布）
+
+CI 构建的内核版本取决于构建时 Debian 13 仓库的最新 headers；更新内核后
+重新触发即可得到新包。详见 [github-actions.md](github-actions.md)。
+
 ## 已确认的选项
 
 1. 仅提供预编译包（完全免编译），不额外提供 DKMS 源码 deb。

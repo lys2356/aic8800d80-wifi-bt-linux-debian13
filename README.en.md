@@ -31,7 +31,7 @@ firmware loader.
 | Install automation | Debian has no `aic8800-dkms` package; `install.sh` bootstraps `/usr/src/aic8800-1.0.0` from `dkms-source/` when it is missing |
 | Kernel-upgrade rebuilds | `dkms.conf` passes `KVER=$kernelver` and `drivers/aic8800/Makefile` prefers it, so DKMS no longer stamps modules for a new kernel with the old kernel's vermagic while the old one is still booted |
 | Chinese docs | The default README is Chinese (English in [README.en.md](README.en.md)), plus [docs/debian13.md](docs/debian13.md) and a troubleshooting entry for rebuilding DKMS after a kernel upgrade |
-| Prebuilt .deb | `deb/build.sh` builds a prebuilt `.deb` (`aic8800-d80-kmod-<KVER>`) installed with `dpkg -i` / `apt install` — no DKMS or kernel headers needed; rebuild for each new kernel, see [docs/deb-package.md](docs/deb-package.md) |
+| Prebuilt .deb | `deb/build.sh` builds a prebuilt `.deb` (`aic8800-d80-kmod-<KVER>`) installed with `dpkg -i` / `apt install` — no DKMS or kernel headers needed; also downloadable from GitHub Releases (built by GitHub Actions); rebuild for each new kernel, see [docs/deb-package.md](docs/deb-package.md) |
 
 See the sections below for implementation details.
 
@@ -182,6 +182,8 @@ aic8800-modeswitch.sh
 install.sh
     Automated installer (bootstrap DKMS source if missing, apply patches,
     rebuild DKMS, install configs)
+.github/
+    workflows/build-deb.yml - GitHub Actions: build and publish the .deb
 deb/
     build.sh - build a prebuilt .deb (no compilation needed at install time)
 dkms-source/
@@ -190,6 +192,7 @@ dkms-source/
 docs/
     debian13.md - Debian 13 installation, verification and rollback notes
     deb-package.md - .deb packaging notes and usage
+    github-actions.md - GitHub Actions build and release notes
 ```
 
 ## Installation
@@ -214,8 +217,18 @@ Then unplug and re-plug the dongle.
 
 ### Debian package (prebuilt install)
 
-Build and install a `.deb` with prebuilt modules (no DKMS, compiler or
-kernel headers needed at install time):
+You can also download the prebuilt package directly from GitHub Releases
+(built by GitHub Actions inside a Debian 13 container, targeting the current
+Debian 13 stable kernel):
+
+```bash
+# Release assets: aic8800-d80-kmod-<KVER>_1.0.0_amd64.deb and SHA256SUMS
+sha256sum -c SHA256SUMS
+sudo apt install ./aic8800-d80-kmod-*.deb
+```
+
+Or build and install a `.deb` locally with prebuilt modules (no DKMS,
+compiler or kernel headers needed at install time):
 
 ```bash
 ./deb/build.sh                          # defaults to the running kernel
@@ -237,6 +250,12 @@ over an older DKMS copy for that kernel version only.
   `sudo dkms remove aic8800/1.0.0 --all` first
 
 See [docs/deb-package.md](docs/deb-package.md) for details.
+
+GitHub Actions (`.github/workflows/build-deb.yml`): pushes to `debian13` / PRs
+only build and upload the artifact; pushing a tag `v*` (e.g. `v1.0.0`)
+creates/updates a GitHub Release with the `.deb` and `SHA256SUMS`; the
+workflow can also be dispatched manually (optional `kver` and `release_tag`).
+See [docs/github-actions.md](docs/github-actions.md).
 
 ### Manual install
 
