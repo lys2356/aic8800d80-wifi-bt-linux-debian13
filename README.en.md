@@ -31,7 +31,7 @@ firmware loader.
 | Install automation | Debian has no `aic8800-dkms` package; `install.sh` bootstraps `/usr/src/aic8800-1.0.0` from `dkms-source/` when it is missing |
 | Kernel-upgrade rebuilds | `dkms.conf` passes `KVER=$kernelver` and `drivers/aic8800/Makefile` prefers it, so DKMS no longer stamps modules for a new kernel with the old kernel's vermagic while the old one is still booted |
 | Chinese docs | The default README is Chinese (English in [README.en.md](README.en.md)), plus [docs/debian13.md](docs/debian13.md) and a troubleshooting entry for rebuilding DKMS after a kernel upgrade |
-| Prebuilt .deb | `deb/build.sh` builds a prebuilt `.deb` (`aic8800-d80-kmod-<KVER>`) installed with `dpkg -i` / `apt install` — no DKMS or kernel headers needed; also downloadable from GitHub Releases (built by GitHub Actions); rebuild for each new kernel, see [docs/deb-package.md](docs/deb-package.md) |
+| DKMS .deb | `deb/build.sh` builds a DKMS source `.deb` (`aic8800-d80-dkms`); modules are compiled against the installed headers on install and rebuilt automatically on kernel upgrades, covering all 6.12.x point releases in Debian 13; also downloadable from GitHub Releases (built by GitHub Actions), see [docs/deb-package.md](docs/deb-package.md) |
 
 See the sections below for implementation details.
 
@@ -185,13 +185,14 @@ install.sh
 .github/
     workflows/build-deb.yml - GitHub Actions: build and publish the .deb
 deb/
-    build.sh - build a prebuilt .deb (no compilation needed at install time)
+    build.sh - build a DKMS source .deb (aic8800-d80-dkms, kernel-agnostic)
 dkms-source/
     Full upstream driver source, used as-is on distributions without an
     aic8800 package and carrying the Debian 13 adaptations
 docs/
     debian13.md - Debian 13 installation, verification and rollback notes
     deb-package.md - .deb packaging notes and usage
+    dkms-deb-package.md - DKMS package design rationale and verification
     github-actions.md - GitHub Actions build and release notes
 ```
 
@@ -215,46 +216,47 @@ sudo ./install.sh
 
 Then unplug and re-plug the dongle.
 
-### Debian package (prebuilt install)
+### Debian package (DKMS source package)
 
-You can also download the prebuilt package directly from GitHub Releases
-(built by GitHub Actions inside a Debian 13 container, targeting the current
-Debian 13 stable kernel):
+You can also download the package directly from GitHub Releases (built by
+GitHub Actions, independent of the kernel point release; DKMS compiles the
+modules against the local kernel headers on install and rebuilds them when
+Debian 13 upgrades the 6.12.x kernel):
 
 ```bash
-# Release assets: aic8800-d80-kmod-<KVER>_1.0.0_amd64.deb and SHA256SUMS
+# Release assets: aic8800-d80-dkms_<version>_all.deb and SHA256SUMS
 sha256sum -c SHA256SUMS
-sudo apt install ./aic8800-d80-kmod-*.deb
+sudo apt install ./aic8800-d80-dkms_*.deb
 ```
 
-Or build and install a `.deb` locally with prebuilt modules (no DKMS,
-compiler or kernel headers needed at install time):
+Or build the `.deb` locally and install it:
 
 ```bash
-./deb/build.sh                          # defaults to the running kernel
-./deb/build.sh "6.12.123+deb13-amd64"   # or another kernel with headers installed
-sudo dpkg -i dist/aic8800-d80-kmod-*.deb
-# or let apt resolve dependencies: sudo apt install ./dist/aic8800-d80-kmod-*.deb
+./deb/build.sh              # default version 1.0.0; pass one e.g. ./deb/build.sh 0.1.0
+sudo apt install ./dist/aic8800-d80-dkms_*.deb
 ```
 
-The package ships the prebuilt `aic8800_fdrv` / `aic_load_fw` modules, the
-`aic8800D80` firmware, the mode switch script, udev rule and systemd
-service; it depends on `usb-modeswitch` and `kmod`.
-`/etc/depmod.d/aic8800.conf` makes the packaged modules take precedence
-over an older DKMS copy for that kernel version only.
+The package ships the patched driver source and `dkms.conf`
+(`/usr/src/aic8800-d80-<version>`), the `aic8800D80` firmware, the mode
+switch script, udev rule and systemd service; it depends on `dkms`,
+`build-essential`, `usb-modeswitch` and `kmod`, and recommends
+`linux-headers-amd64`. On install DKMS builds the modules for every kernel
+that has headers installed into `/usr/lib/modules/<KVER>/updates/dkms/`, and
+rebuilds them automatically when a new kernel or its headers are installed.
 
-- Remove: `sudo dpkg -r aic8800-d80-kmod-<KVER>`
-- Kernel upgrade: the prebuilt package is tied to one kernel version;
-  rebuild with `deb/build.sh` on the new kernel, or keep using DKMS
-- If a same-version DKMS module is installed, run
-  `sudo dkms remove aic8800/1.0.0 --all` first
+- Remove: `sudo apt remove aic8800-d80-dkms`
+- If an older prebuilt package is installed, remove
+  `aic8800-d80-kmod-<KVER>` first
+- If the manual installer left an `aic8800/1.0.0` DKMS entry or files in
+  `/usr/local/bin` etc., clean them up first to avoid duplicate providers
 
 See [docs/deb-package.md](docs/deb-package.md) for details.
 
 GitHub Actions (`.github/workflows/build-deb.yml`): pushes to `debian13` / PRs
-only build and upload the artifact; pushing a tag `v*` (e.g. `v1.0.0`)
-creates/updates a GitHub Release with the `.deb` and `SHA256SUMS`; the
-workflow can also be dispatched manually (optional `kver` and `release_tag`).
+only build and upload the artifact; pushing a tag `v*` (e.g. `v0.1.0`)
+creates/updates a GitHub Release with the `.deb` and `SHA256SUMS` (the package
+version is derived from the tag without the leading `v`); the workflow can
+also be dispatched manually (optional `version` and `release_tag`).
 See [docs/github-actions.md](docs/github-actions.md).
 
 ### Manual install

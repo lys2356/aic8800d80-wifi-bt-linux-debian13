@@ -7,8 +7,8 @@ on:
   pull_request:
   workflow_dispatch:
     inputs:
-      kver:
-        description: "Kernel version (KVER) to build for, e.g. 6.12.123+deb13-amd64 (empty = latest Debian 13 headers)"
+      version:
+        description: "Package version override, e.g. 0.1.0 (empty = derive from release_tag/tag, else default)"
         required: false
         type: string
       release_tag:
@@ -22,48 +22,48 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
-    container: debian:trixie
-    timeout-minutes: 30
+    timeout-minutes: 15
     steps:
-      - name: Install build dependencies
-        env:
-          INPUT_KVER: ${{ inputs.kver }}
-        run: |
-          set -eux
-          export DEBIAN_FRONTEND=noninteractive
-          headers="linux-headers-amd64"
-          if [ -n "$INPUT_KVER" ]; then
-            headers="linux-headers-$INPUT_KVER"
-          fi
-          apt-get update
-          apt-get install -y --no-install-recommends \
-            build-essential "$headers" patch xz-utils kmod git ca-certificates
-
       - uses: actions/checkout@v4
 
-      - name: Determine target kernel version
-        id: kver
+      - name: Install packaging tools
+        run: |
+          set -eux
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends patch
+
+      - name: Determine package version
+        id: version
         env:
-          INPUT_KVER: ${{ inputs.kver }}
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_RELEASE_TAG: ${{ inputs.release_tag }}
         run: |
           set -euo pipefail
-          kver="$INPUT_KVER"
-          if [ -z "$kver" ]; then
-            kver="$(for d in /lib/modules/*/; do
-              if [ -e "${d}build" ]; then basename "$d"; fi
-            done | sort -V | tail -n1)"
+          version="$INPUT_VERSION"
+          if [ -z "$version" ]; then
+            version="$INPUT_RELEASE_TAG"
           fi
-          if [ -z "$kver" ] || [ ! -e "/lib/modules/$kver/build" ]; then
-            echo "ERROR: kernel headers for '${kver:-<none>}' not found" >&2
+          if [ -z "$version" ] && [ "${GITHUB_REF:-}" != "${GITHUB_REF#refs/tags/v}" ]; then
+            version="$GITHUB_REF_NAME"
+          fi
+          version="${version#v}"
+          if [ -n "$version" ] && ! [[ "$version" =~ ^[0-9][A-Za-z0-9.+~-]*$ ]]; then
+            echo "ERROR: invalid package version '$version'" >&2
             exit 1
           fi
-          echo "kver=$kver" >> "$GITHUB_OUTPUT"
-          echo "Building for $kver"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "Package version: ${version:-<default>}"
 
       - name: Build .deb
         env:
-          KVER: ${{ steps.kver.outputs.kver }}
-        run: ./deb/build.sh "$KVER"
+          PKG_VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          if [ -n "$PKG_VERSION" ]; then
+            ./deb/build.sh "$PKG_VERSION"
+          else
+            ./deb/build.sh
+          fi
 
       - name: Generate checksums
         run: |
@@ -75,7 +75,7 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: aic8800-d80-kmod-deb
+          name: aic8800-d80-dkms-deb
           path: |
             dist/*.deb
             dist/SHA256SUMS
@@ -90,7 +90,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: aic8800-d80-kmod-deb
+          name: aic8800-d80-dkms-deb
           path: dist
 
       - uses: softprops/action-gh-release@v2

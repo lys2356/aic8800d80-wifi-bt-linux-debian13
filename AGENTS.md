@@ -28,7 +28,7 @@ sudo dkms install aic8800/1.0.0 -k "$(uname -r)"
 # Build the bundled driver source directly (for development)
 cd dkms-source/drivers/aic8800 && make
 
-# Build a prebuilt .deb (installs with dpkg, no DKMS/compiler needed)
+# Build a DKMS source .deb (modules are compiled by DKMS at install time)
 ./deb/build.sh
 ```
 
@@ -55,21 +55,27 @@ Full walkthrough (verification, troubleshooting, rollback):
 
 ### Debian package
 
-`./deb/build.sh [KVER]` builds
-`dist/aic8800-d80-kmod-<KVER>_1.0.0_<arch>.deb` with prebuilt modules,
-firmware and the mode-switch helper. It applies `patches/` to a private
-source copy, needs kernel headers only at build time, and the package
-installs with `sudo dpkg -i` (no DKMS at install time). Rebuild for each
-new kernel. See [`docs/deb-package.md`](docs/deb-package.md).
+`./deb/build.sh [VERSION]` builds
+`dist/aic8800-d80-dkms_<VERSION>_all.deb` (default `1.0.0`). It ships the
+patched driver source and `dkms.conf` under `/usr/src/aic8800-d80-<VERSION>`,
+the firmware and the mode-switch helper. No kernel headers or compiler are
+needed at package-build time; installing requires `dkms`, `build-essential`
+and kernel headers — postinst runs `dkms add` / `dkms install` for every
+kernel with headers installed, and DKMS rebuilds the modules on kernel
+upgrades, so the same package covers all 6.12.x kernels in Debian 13. Remove
+an older prebuilt `aic8800-d80-kmod-<KVER>` package first. See
+[`docs/deb-package.md`](docs/deb-package.md) and
+[`docs/dkms-deb-package.md`](docs/dkms-deb-package.md).
 
 `.github/workflows/build-deb.yml` builds the same `.deb` on GitHub Actions
-inside a `debian:trixie` container (installs Debian 13 `linux-headers-amd64`;
-the runner kernel is unused): pushes to `debian13` / PRs build and upload the
-artifact, tag pushes `v*` (or a manual dispatch with `release_tag`) also
-publish the `.deb` and `SHA256SUMS` to a GitHub Release. See
-[`docs/github-actions.md`](docs/github-actions.md). Validate workflow changes
-with `bash -n` on the embedded `run` scripts; a real run requires pushing to
-GitHub.
+with `ubuntu-latest` (no Debian container/headers needed for a source
+package): pushes to `debian13` / PRs build and upload the artifact; tag
+pushes `v*` (tag without leading `v` becomes the package version) or a manual
+dispatch with `release_tag` also publish the `.deb` and `SHA256SUMS` to a
+GitHub Release. Manual dispatch accepts optional `version` and `release_tag`.
+See [`docs/github-actions.md`](docs/github-actions.md). Validate workflow
+changes with `bash -n` on the embedded `run` scripts; a real run requires
+pushing to GitHub.
 
 ## Architecture
 

@@ -1,44 +1,42 @@
 #!/bin/bash
 #
-# build.sh - Build a prebuilt .deb for the AIC8800D80 WiFi+BT driver
+# build.sh - Build a DKMS source .deb for the AIC8800D80 WiFi+BT driver
 #
 # Usage:
-#   ./deb/build.sh [KVER]
+#   ./deb/build.sh [VERSION]
 #
-# KVER defaults to `uname -r` (or $KVER if set). Kernel headers for KVER
-# must be installed at /lib/modules/<KVER>/build. The resulting package is
-# written to dist/aic8800-d80-kmod-<KVER>_<version>_<arch>.deb and installs
-# without DKMS, compiler or kernel headers.
+# VERSION defaults to $PKG_VERSION or 1.0.0. The package ships the patched
+# driver source, dkms.conf, firmware and the mode-switch helper as
+# Architecture: all. DKMS builds aic8800_fdrv and aic_load_fw against the
+# installed kernel headers on install and rebuilds them on kernel updates,
+# so the same .deb covers all 6.12.x kernels within Debian 13.
 #
 # Does not need root: dpkg-deb --root-owner-group sets root ownership.
 
 set -euo pipefail
 umask 022
 
-PKG_VERSION="1.0.0"
+PKG_VERSION="${1:-${PKG_VERSION:-1.0.0}}"
+if [[ ! "$PKG_VERSION" =~ ^[0-9][A-Za-z0-9.+~-]*$ ]]; then
+    echo "ERROR: invalid package version '$PKG_VERSION' (must start with a digit)" >&2
+    exit 1
+fi
+
+PKG_NAME="aic8800-d80-dkms"
+DKMS_NAME="aic8800-d80"
+DKMS_VERSION="$PKG_VERSION"
+DKMS_SRC_DIR="/usr/src/${DKMS_NAME}-${DKMS_VERSION}"
 
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 BUILD_DIR="$REPO_DIR/deb/build"
 DIST_DIR="$REPO_DIR/dist"
 
-KVER="${1:-${KVER:-$(uname -r)}}"
-KARCH="$(dpkg --print-architecture)"
-KDIR="/lib/modules/$KVER/build"
-
-if [[ ! -d "$KDIR" ]]; then
-    echo "ERROR: kernel headers not found: $KDIR" >&2
-    echo "       install linux-headers-$KVER or pass the target KVER" >&2
-    exit 1
-fi
-
-PKG_NAME="aic8800-d80-kmod-$KVER"
 PKG_DIR="$BUILD_DIR/pkgroot"
 SRC_DIR="$BUILD_DIR/src"
-LOG="$BUILD_DIR/make.log"
 KEEP=0
 
-# Keep temporary files (patch, gcc, kbuild) inside the build directory so
-# the build also works where /tmp is not writable.
+# Keep temporary files (patch etc.) inside the build directory so the build
+# also works where /tmp is not writable.
 TMPDIR="$BUILD_DIR/tmp"
 export TMPDIR
 
@@ -49,14 +47,13 @@ cleanup() {
 }
 trap cleanup EXIT
 
-MODINFO="$(command -v modinfo || echo /usr/sbin/modinfo)"
-
-echo "=== Building $PKG_NAME $PKG_VERSION ($KARCH) ==="
+echo "=== Building $PKG_NAME $PKG_VERSION (all) ==="
 
 # ---------------------------------------------------------------
-# Step 1: Prepare a private copy of the driver source and apply patches
+# Step 1: Prepare a private copy of the driver source and apply patches,
+# then generate dkms.conf for the package version
 # ---------------------------------------------------------------
-echo "[1/4] Preparing driver source ..."
+echo "[1/3] Preparing driver source ..."
 rm -rf "$BUILD_DIR"
 mkdir -p "$SRC_DIR/drivers" "$PKG_DIR/DEBIAN" "$TMPDIR"
 cp -a "$REPO_DIR/dkms-source/drivers/aic8800" "$SRC_DIR/drivers/aic8800"
@@ -76,63 +73,43 @@ for patch in "$REPO_DIR"/patches/*.patch; do
     fi
 done
 
-# ---------------------------------------------------------------
-# Step 2: Build the kernel modules against the target kernel
-# ---------------------------------------------------------------
-echo "[2/4] Building kernel modules for $KVER ..."
-if ! make -C "$SRC_DIR/drivers/aic8800" KVER="$KVER" KDIR="$KDIR" > "$LOG" 2>&1; then
-    KEEP=1
-    echo "ERROR: kernel module build failed. Last lines of $LOG:" >&2
-    tail -n 60 "$LOG" >&2
-    exit 1
-fi
+sed "s/@DKMS_NAME@/$DKMS_NAME/g; s/@DKMS_VERSION@/$DKMS_VERSION/g" > "$SRC_DIR/dkms.conf" <<'EOF'
+PACKAGE_NAME="@DKMS_NAME@"
+PACKAGE_VERSION="@DKMS_VERSION@"
+MAKE="make -C drivers/aic8800 KVER=$kernelver KDIR=/lib/modules/$kernelver/build"
+CLEAN="make -C drivers/aic8800 clean"
 
-MODULES=(
-    "$SRC_DIR/drivers/aic8800/aic8800_fdrv/aic8800_fdrv.ko"
-    "$SRC_DIR/drivers/aic8800/aic_load_fw/aic_load_fw.ko"
-)
+# Main module (aic8800_fdrv)
+BUILT_MODULE_NAME[0]="aic8800_fdrv"
+BUILT_MODULE_LOCATION[0]="drivers/aic8800/aic8800_fdrv"
+DEST_MODULE_LOCATION[0]="/updates/dkms"
 
-for mod in "${MODULES[@]}"; do
-    if [[ ! -f "$mod" ]]; then
-        KEEP=1
-        echo "ERROR: expected module not found: $mod" >&2
-        exit 1
-    fi
-    if [[ -x "$MODINFO" ]]; then
-        vermagic="$("$MODINFO" -F vermagic "$mod" 2>/dev/null || true)"
-        if [[ "$vermagic" != "$KVER"* ]]; then
-            KEEP=1
-            echo "ERROR: vermagic mismatch for $(basename "$mod"):" >&2
-            echo "       got '$vermagic', expected '$KVER ...'" >&2
-            exit 1
-        fi
-    fi
-done
+# Firmware loading module (aic_load_fw)
+BUILT_MODULE_NAME[1]="aic_load_fw"
+BUILT_MODULE_LOCATION[1]="drivers/aic8800/aic_load_fw"
+DEST_MODULE_LOCATION[1]="/updates/dkms"
+
+AUTOINSTALL="yes"
+EOF
+chmod 644 "$SRC_DIR/dkms.conf"
 
 # ---------------------------------------------------------------
-# Step 3: Assemble package files
+# Step 2: Assemble package files
 # ---------------------------------------------------------------
-echo "[3/4] Assembling package files ..."
+echo "[2/3] Assembling package files ..."
 
-MOD_DEST="$PKG_DIR/usr/lib/modules/$KVER/updates/aic8800"
-FW_DEST="$PKG_DIR/usr/lib/firmware/aic8800D80"
-install -d "$MOD_DEST" "$FW_DEST" \
+install -d \
+    "$PKG_DIR$DKMS_SRC_DIR" \
+    "$PKG_DIR/usr/lib/firmware/aic8800D80" \
     "$PKG_DIR/usr/bin" \
     "$PKG_DIR/usr/lib/systemd/system" \
-    "$PKG_DIR/usr/lib/udev/rules.d" \
-    "$PKG_DIR/etc/depmod.d"
+    "$PKG_DIR/usr/lib/udev/rules.d"
 
-for mod in "${MODULES[@]}"; do
-    # Match DKMS output: drop debug info (the kernel headers enable it).
-    if command -v strip >/dev/null 2>&1; then
-        strip --strip-debug "$mod"
-    fi
-    xz -9 -c --check=crc32 "$mod" > "$MOD_DEST/$(basename "$mod").xz"
-done
-chmod 644 "$MOD_DEST"/*.ko.xz
+cp -a "$SRC_DIR/." "$PKG_DIR$DKMS_SRC_DIR/"
+chmod -R u=rwX,go=rX "$PKG_DIR$DKMS_SRC_DIR"
 
-cp -a "$REPO_DIR/dkms-source/fw/aic8800D80/." "$FW_DEST/"
-chmod -R u=rwX,go=rX "$FW_DEST"
+cp -a "$REPO_DIR/dkms-source/fw/aic8800D80/." "$PKG_DIR/usr/lib/firmware/aic8800D80/"
+chmod -R u=rwX,go=rX "$PKG_DIR/usr/lib/firmware/aic8800D80"
 
 install -m 755 "$REPO_DIR/aic8800-modeswitch.sh" \
     "$PKG_DIR/usr/bin/aic8800-modeswitch"
@@ -143,24 +120,14 @@ sed 's|/usr/local/bin/aic8800-modeswitch|/usr/bin/aic8800-modeswitch|' \
     > "$PKG_DIR/usr/lib/systemd/system/aic8800-modeswitch@.service"
 chmod 644 "$PKG_DIR/usr/lib/systemd/system/aic8800-modeswitch@.service"
 
-# Ensure depmod picks the packaged modules over any DKMS-built copy for
-# this kernel version only; other kernels are unaffected.
-sed "s/@KVER@/$KVER/g" > "$PKG_DIR/etc/depmod.d/aic8800.conf" <<'EOF'
-# aic8800 modules shipped by aic8800-d80-kmod-@KVER@ take precedence
-# over a DKMS-built copy for this kernel.
-override aic8800_fdrv @KVER@ updates/aic8800
-override aic_load_fw @KVER@ updates/aic8800
-EOF
-chmod 644 "$PKG_DIR/etc/depmod.d/aic8800.conf"
-
 # ---------------------------------------------------------------
-# Step 4: Write control info and maintainer scripts, build the deb
+# Step 3: Write control info and maintainer scripts, build the deb
 # ---------------------------------------------------------------
-echo "[4/4] Building package ..."
+echo "[3/3] Building package ..."
 
 generate_maintainer_script() {
     local name="$1"
-    sed "s/@KVER@/$KVER/g" > "$PKG_DIR/DEBIAN/$name"
+    sed "s/@DKMS_NAME@/$DKMS_NAME/g; s/@DKMS_VERSION@/$DKMS_VERSION/g" > "$PKG_DIR/DEBIAN/$name"
     chmod 755 "$PKG_DIR/DEBIAN/$name"
 }
 
@@ -168,12 +135,20 @@ generate_maintainer_script postinst <<'EOF'
 #!/bin/sh
 set -e
 
-KVER="@KVER@"
+NAME="@DKMS_NAME@"
+VERSION="@DKMS_VERSION@"
 
 case "$1" in
     configure)
-        if [ -d "/usr/lib/modules/$KVER" ]; then
-            depmod "$KVER" || true
+        if command -v dkms >/dev/null 2>&1; then
+            dkms add -m "$NAME" -v "$VERSION" >/dev/null 2>&1 || true
+            for build in /lib/modules/*/build; do
+                [ -e "$build" ] || continue
+                kver="$(basename "$(dirname "$build")")"
+                if ! dkms install -m "$NAME" -v "$VERSION" -k "$kver" >/dev/null 2>&1; then
+                    echo "aic8800-d80-dkms: DKMS build failed for $kver (install linux-headers-$kver and run 'dkms autoinstall')" >&2
+                fi
+            done
         fi
         if [ -d /run/systemd/system ]; then
             systemctl daemon-reload || true
@@ -181,7 +156,7 @@ case "$1" in
         if command -v udevadm >/dev/null 2>&1; then
             udevadm control --reload-rules || true
         fi
-        if [ "$(uname -r)" = "$KVER" ] && ! lsmod | grep -q '^aic8800_fdrv[[:space:]]'; then
+        if ! lsmod | grep -q '^aic8800_fdrv[[:space:]]'; then
             modprobe -q aic_load_fw || true
             modprobe -q aic8800_fdrv || true
         fi
@@ -195,13 +170,20 @@ generate_maintainer_script prerm <<'EOF'
 #!/bin/sh
 set -e
 
-KVER="@KVER@"
+NAME="@DKMS_NAME@"
+VERSION="@DKMS_VERSION@"
 
 case "$1" in
-    remove|upgrade)
-        if [ "$(uname -r)" = "$KVER" ]; then
-            modprobe -r aic8800_fdrv 2>/dev/null || true
-            modprobe -r aic_load_fw 2>/dev/null || true
+    remove)
+        modprobe -r aic8800_fdrv 2>/dev/null || true
+        modprobe -r aic_load_fw 2>/dev/null || true
+        if command -v dkms >/dev/null 2>&1; then
+            dkms remove -m "$NAME" -v "$VERSION" --all >/dev/null 2>&1 || true
+        fi
+        ;;
+    upgrade)
+        if command -v dkms >/dev/null 2>&1; then
+            dkms remove -m "$NAME" -v "$VERSION" --all >/dev/null 2>&1 || true
         fi
         ;;
 esac
@@ -213,12 +195,20 @@ generate_maintainer_script postrm <<'EOF'
 #!/bin/sh
 set -e
 
-KVER="@KVER@"
+NAME="@DKMS_NAME@"
+VERSION="@DKMS_VERSION@"
 
 case "$1" in
-    remove|purge|upgrade)
-        if [ -d "/usr/lib/modules/$KVER" ]; then
-            depmod "$KVER" || true
+    remove|purge)
+        if command -v dkms >/dev/null 2>&1; then
+            dkms remove -m "$NAME" -v "$VERSION" --all >/dev/null 2>&1 || true
+        fi
+        depmod -a 2>/dev/null || true
+        if [ -d /run/systemd/system ]; then
+            systemctl daemon-reload || true
+        fi
+        if command -v udevadm >/dev/null 2>&1; then
+            udevadm control --reload-rules || true
         fi
         ;;
 esac
@@ -231,26 +221,29 @@ INSTALLED_SIZE="$(du -sk --exclude=DEBIAN "$PKG_DIR" | cut -f1)"
 cat > "$PKG_DIR/DEBIAN/control" <<EOF
 Package: $PKG_NAME
 Version: $PKG_VERSION
-Section: misc
+Section: kernel
 Priority: optional
-Architecture: $KARCH
+Architecture: all
 Maintainer: ysliu <ysliu@loong.is>
-Depends: usb-modeswitch, kmod
+Depends: dkms, build-essential, usb-modeswitch, kmod
+Recommends: linux-headers-amd64
 Installed-Size: $INSTALLED_SIZE
-Description: AIC8800D80 (88M80) USB WiFi+BT driver for Linux $KVER
- Prebuilt aic8800_fdrv and aic_load_fw kernel modules for $KVER, the
- aic8800D80 firmware files and the USB mode-switch helper (script, udev
- rule, systemd service). No DKMS or compiler is needed to install;
- rebuild this package for each new kernel version.
+Description: AIC8800D80 (88M80) USB WiFi+BT driver (DKMS source)
+ Ships the patched aic8800 driver source (aic8800_fdrv and aic_load_fw),
+ the aic8800D80 firmware files and the USB mode-switch helper (script,
+ udev rule, systemd service). DKMS builds the kernel modules against the
+ installed kernel headers and rebuilds them automatically on kernel
+ updates, covering all 6.12.x kernels within Debian 13.
 EOF
 chmod 644 "$PKG_DIR/DEBIAN/control"
 
 mkdir -p "$DIST_DIR"
-DEB="$DIST_DIR/${PKG_NAME}_${PKG_VERSION}_${KARCH}.deb"
+DEB="$DIST_DIR/${PKG_NAME}_${PKG_VERSION}_all.deb"
 dpkg-deb --root-owner-group --build "$PKG_DIR" "$DEB"
 
 echo ""
 echo "Built: $DEB"
 echo "Install with:"
-echo "  sudo dpkg -i \"$DEB\""
-echo "  # or: sudo apt install \"$DEB\""
+echo "  sudo apt install \"$DEB\""
+echo "  # or: sudo dpkg -i \"$DEB\""
+echo "Note: requires dkms, build-essential and linux-headers for the running kernel."

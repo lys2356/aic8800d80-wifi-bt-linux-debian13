@@ -1,22 +1,21 @@
 # GitHub Actions 构建与发布 .deb 方案
 
-本方案已实施：工作流文件为 `.github/workflows/build-deb.yml`。
+本方案已实施：工作流文件为 `.github/workflows/build-deb.yml`。当前
+`deb/build.sh` 构建的是 DKMS 源码包（`aic8800-d80-dkms`，`Architecture: all`），
+与内核小版本解耦，详见 [deb-package.md](deb-package.md)。
 
 ## 目标
 
-在 GitHub 上自动完成 `deb/build.sh` 的构建，并将预编译 `.deb` 发布到
-GitHub Release，用户无需本地编译即可下载安装。
+在 GitHub 上自动完成 `deb/build.sh` 的构建，并将 `.deb` 发布到
+GitHub Release，用户无需本地编译打包即可下载安装。
 
-## 关键问题：Runner 内核与 Debian 13 内核不一致
+## 为什么不再需要 Debian 容器与内核头文件
 
-GitHub 托管的 `ubuntu-latest` 运行的是 Ubuntu 内核，直接在那里执行
-`./deb/build.sh` 产出的模块 vermagic 是 Ubuntu 内核版本，对 Debian 13
-用户不可用（预编译模块与内核版本强绑定）。
-
-**解决**：在 `debian:trixie` 容器中构建。容器内安装 Debian 13 官方
-`linux-headers-amd64` 及编译工具，`deb/build.sh` 本身不运行目标内核，
-只需要 headers 与 `KVER` 参数即可编译，产出面向 Debian 13 当前稳定
-内核的包。
+早期方案构建的是预编译单内核包，必须针对 Debian 13 内核 headers 编译，
+因此需要在 `debian:trixie` 容器中安装 `linux-headers-amd64`。改为 DKMS
+源码包后，包内只有驱动源码、固件与脚本（`Architecture: all`），模块在
+安装端由 DKMS 针对本机内核编译，构建阶段不依赖内核头文件或编译器，
+workflow 可直接在 `ubuntu-latest` 上运行。
 
 ## Workflow 实现（`.github/workflows/build-deb.yml`）
 
@@ -25,25 +24,23 @@ GitHub 托管的 `ubuntu-latest` 运行的是 Ubuntu 内核，直接在那里执
 | 事件 | 行为 |
 |---|---|
 | push `debian13` / PR | 仅构建验证，上传 artifact（不发布） |
-| push Tag `v*`（如 `v1.0.0`） | 构建 + 创建/更新 GitHub Release，附 `.deb` 与 `SHA256SUMS`，自动生成 Release Notes |
-| `workflow_dispatch` 手动触发 | 可选输入：`kver`（指定 headers 版本）、`release_tag`（填写则创建/更新 Release，留空仅构建 + artifact） |
+| push Tag `v*`（如 `v0.1.0`） | 构建 + 创建/更新 GitHub Release，附 `.deb` 与 `SHA256SUMS`，自动生成 Release Notes |
+| `workflow_dispatch` 手动触发 | 可选输入：`version`（显式包版本）、`release_tag`（填写则创建/更新 Release，留空仅构建 + artifact） |
 
 ### Job 设计
 
-1. `build`（`runs-on: ubuntu-latest`，`container: debian:trixie`，
-   `timeout-minutes: 30`，继承工作流级 `permissions: contents: read`）
-   - `Install build dependencies`：安装
-     `build-essential linux-headers-amd64 patch xz-utils kmod git ca-certificates`
-     （手动指定 `kver` 时为 `linux-headers-<kver>`）。
-     在 checkout 之前执行，因为 vanilla Debian 容器没有 `git`。
+1. `build`（`runs-on: ubuntu-latest`，`timeout-minutes: 15`，继承工作流级
+   `permissions: contents: read`）
    - `actions/checkout@v4`
-   - `Determine target kernel version`：取输入 `kver`，留空则取
-     `/lib/modules/*/build` 存在的最新版本，校验后输出 `kver`
-   - `Build .deb`：执行 `./deb/build.sh "$KVER"`
+   - `Install packaging tools`：安装 `patch`
+   - `Determine package version`：按优先级解析包版本
+     `version` 输入 > `release_tag`（去 `v`）> Tag `v*`（去 `v`）> 留空
+     （`deb/build.sh` 默认 `1.0.0`）；非法版本报错退出
+   - `Build .deb`：`./deb/build.sh "$PKG_VERSION"`（版本为空时用默认值）
    - `Generate checksums`：在 `dist/` 生成 `SHA256SUMS` 并
      `sha256sum -c SHA256SUMS` 自检
    - `actions/upload-artifact@v4`：上传 `dist/*.deb` 与 `dist/SHA256SUMS`，
-     artifact 名 `aic8800-d80-kmod-deb`
+     artifact 名 `aic8800-d80-dkms-deb`
 2. `release`（`runs-on: ubuntu-latest`，`needs: build`，
    `permissions: contents: write`，仅在 push Tag `v*` 或
    `workflow_dispatch` 填写 `release_tag` 时执行）
@@ -57,49 +54,43 @@ GitHub 托管的 `ubuntu-latest` 运行的是 Ubuntu 内核，直接在那里执
 
 ```bash
 # 发布（推荐）：推送 Tag，自动构建并创建 GitHub Release
-git tag v1.0.0
-git push ysliu v1.0.0
+git tag v0.1.0
+git push ysliu v0.1.0
 
 # 或手动触发：GitHub → Actions → Build and release .deb → Run workflow
-#   kver: 6.12.123+deb13-amd64（留空 = Debian 13 最新 headers）
-#   release_tag: v1.0.0（留空 = 仅构建并上传 artifact）
+#   version: 0.1.0（留空 = 从 release_tag / Tag 推导，否则默认 1.0.0）
+#   release_tag: v0.1.0（留空 = 仅构建并上传 artifact）
 ```
 
 ### Release 策略
 
-- 包名自带内核版本，例如
-  `aic8800-d80-kmod-6.12.x+deb13-amd64_1.0.0_amd64.deb`。
-- Release 资产：`.deb` 与 `SHA256SUMS`（校验：`sha256sum -c SHA256SUMS`）。
-- 每次 Debian 13 内核更新后，重新触发一次 workflow 或打 Tag 即可产出
-  适配新内核的包；具体内核版本以构建时 Debian trixie 仓库最新 headers
-  为准（手动触发时也可指定 `kver`，但 Debian 仓库只保留近期版本，旧版本
-  可能已不可用）。
-- `deb/build.sh` 中 `PKG_VERSION=1.0.0` 保持不变；Tag 命名建议 `v1.0.0`
-  与之呼应。Release Job 独立持有写权限，PR 触发的构建不持写权限。
-- 本地构建方式（`./deb/build.sh [KVER]`）保持不变，可用于任意已安装
-  headers 的内核。
+- Release 资产：`aic8800-d80-dkms_<ver>_all.deb` 与 `SHA256SUMS`
+  （校验：`sha256sum -c SHA256SUMS`）。
+- Tag 名（如 `v0.1.0`）自动映射为 deb 内部版本号 `0.1.0`，包名、
+  `DEBIAN/control`、`dkms.conf` 版本与源码目录一致。
+- 同一个 Tag 重复触发发布时会更新同名资产。
+- Release Job 独立持有写权限，PR 触发的构建不持写权限。
+- 本地构建方式（`./deb/build.sh [VERSION]`）与 CI 一致，无需内核头文件。
 
 ## 已确认的选项
 
 1. 构建触发范围：push `debian13` + PR + Tag `v*` + 手动（`workflow_dispatch`）。
-2. 容器构建方式：`debian:trixie` 安装 Debian 13 官方 headers
-   （`linux-headers-amd64`，可手动指定版本）。
+2. 构建方式：DKMS 源码包，`ubuntu-latest` 直接构建（无需 Debian 容器与 headers）。
 3. Release 资产：`.deb` + `SHA256SUMS`。
 
 ## 文档同步
 
-- `docs/deb-package.md` 增加「GitHub Actions 构建与发布」一节，链接本文件。
-- `README.md` / `README.en.md` 的 Debian 包小节补充从 GitHub Release 下载
-  预编译包、CI 触发说明与文档索引。
-- `AGENTS.md` 的 Debian package 小节提及 workflow 与本文档。
+- `docs/deb-package.md` 重写为 DKMS 源码包说明并链接本文件。
+- `README.md` / `README.en.md` 的 Debian 包小节更新为 DKMS 包安装、从
+  GitHub Release 下载、版本规则与文档索引。
+- `AGENTS.md` 的 Debian package 小节更新为 DKMS 源码包与 workflow 说明。
 
 ## 验证结果（2026-12-31）
 
-- workflow YAML 人工核对结构、无 Tab；内嵌 3 段 `run` 脚本全部通过
+- workflow YAML 人工核对结构、无 Tab；内嵌 4 段 `run` 脚本全部通过
   `bash -n`；
-- 内核版本检测逻辑本地复测：正确选出 `6.12.123+deb13-amd64` 且
-  `/lib/modules/<KVER>/build` 存在；
-- 本地按工作流相同步骤执行 `./deb/build.sh 6.12.123+deb13-amd64`、
-  `cd dist && sha256sum *.deb > SHA256SUMS && sha256sum -c SHA256SUMS`
-  通过（产物约 874K，校验成功）；
+- 版本解析逻辑模拟验证：Tag `v0.1.0` → `0.1.0`、`release_tag` `v0.2.0`
+  → `0.2.0`、`version` `0.3.0` → `0.3.0`、分支触发 → 默认值；
+- 本地按工作流相同步骤执行 `./deb/build.sh`、`sha256sum *.deb > SHA256SUMS`
+  通过；`./deb/build.sh 0.1.0` 产物版本与 `dkms.conf` 一致；
 - 未在实际 GitHub Actions 上触发运行（需推送到 GitHub 后验证）。

@@ -1,134 +1,145 @@
-# Debian 包（.deb）构建与免编译安装方案
+# Debian 包（DKMS 源码 .deb）构建与安装
 
-本方案已实施：构建脚本为仓库根目录下的 `deb/build.sh`，产物输出到 `dist/`。
+本方案已实施：构建脚本为 `deb/build.sh`，产物为 DKMS 源码包
+`dist/aic8800-d80-dkms_<version>_all.deb`。旧版预编译单内核包
+（`aic8800-d80-kmod-<KVER>`）已替换为当前方案，演进说明见
+[dkms-deb-package.md](dkms-deb-package.md)。
 
 ## 目标
 
-新增一条构建命令，生成预编译内核模块的 `.deb`，通过 `dpkg` 直接安装，
-**无需编译、无需 DKMS、无需内核头文件与编译器**：
+提供一个与内核小版本解耦的 `.deb`：安装时由 DKMS 针对已安装内核头文件
+编译模块并注册，之后 Debian 13 升级 `6.12.x+deb13-amd64` 内核时自动为
+新内核重建，覆盖整个 6.12 系列。安装时不再"免编译"，需要 `dkms`、
+`build-essential` 与对应内核的 `linux-headers`。
 
 ```bash
-sudo dpkg -i dist/aic8800-d80-kmod-*.deb
-# 或（自动处理依赖）
-sudo apt install ./dist/aic8800-d80-kmod-*.deb
+./deb/build.sh [VERSION]                  # 默认版本 1.0.0（也可用 PKG_VERSION）
+sudo apt install ./dist/aic8800-d80-dkms_*.deb
 ```
-
-## 新增文件
-
-| 路径 | 说明 |
-|---|---|
-| `deb/build.sh` | 一键构建脚本，仅依赖 `dpkg-deb`、`make`、`dpkg`（无需 debhelper） |
-| `dist/*.deb` | 构建产物（不提交） |
-| `deb/build/` | 临时构建目录（不提交） |
-
-- `.gitignore` 追加 `dist/`、`deb/build/`
-- `README.md` / `README.en.md` 增加「Debian 包（免编译安装）」小节，
-  并在「本仓库的主要修改」表格补充一行
 
 ## 构建流程（`deb/build.sh`）
 
-1. 参数：`KVER` 默认为 `uname -r`，也可作为位置参数或环境变量指定其他
-   已安装内核（要求 `/lib/modules/<KVER>/build` 存在）。
-2. 在临时目录复制 `dkms-source/drivers/aic8800`，应用 `patches/*.patch`
-   （已应用的补丁跳过，不污染源树；当前 `dkms-source` 已含 patch 01，
-   patch 03 在构建时应用）。
-3. 执行：
+1. 版本：`VERSION` 参数或 `PKG_VERSION` 环境变量，默认 `1.0.0`；校验以数字
+   开头（允许 Debian 版本字符 `A-Za-z0-9.+~-`）。
+2. 复制 `dkms-source/drivers/aic8800` 到临时目录，应用 `patches/*.patch`
+   （已应用则跳过，当前补丁 01 已内置、补丁 03 在构建时应用）。
+3. 生成 `dkms.conf`：
 
-   ```bash
-   make -C drivers/aic8800 KVER="$KVER" KDIR="/lib/modules/$KVER/build"
+   ```
+   PACKAGE_NAME="aic8800-d80"
+   PACKAGE_VERSION="<VERSION>"
+   MAKE="make -C drivers/aic8800 KVER=$kernelver KDIR=/lib/modules/$kernelver/build"
    ```
 
-   得到 `aic8800_fdrv.ko`、`aic_load_fw.ko`，用 `strip --strip-debug` 去除
-   调试信息（与 DKMS 产物一致）后压缩为 `.ko.xz`，并校验模块 `vermagic`
-   等于目标 `KVER`。
-   `TMPDIR` 指向构建目录内的临时目录，使构建不依赖可写的 `/tmp`。
-4. 用 `dpkg-deb --root-owner-group --build` 组装包（root:root 属主），
-   输出到 `dist/`；成功后清理 `deb/build/`。
-
-示例产物文件名：
-
-```
-dist/aic8800-d80-kmod-6.12.123+deb13-amd64_1.0.0_amd64.deb
-```
+4. 组装包文件并用 `dpkg-deb --root-owner-group` 生成
+   `dist/aic8800-d80-dkms_<VERSION>_all.deb`，`umask 022`，`TMPDIR` 指向构建
+   目录内临时目录，成功后清理 `deb/build/`。
+5. 构建阶段**不需要**内核头文件或编译器（源码包与架构无关，
+   `Architecture: all`）。
 
 ## 包内容
 
 ```
-/usr/lib/modules/<KVER>/updates/aic8800/aic8800_fdrv.ko.xz
-/usr/lib/modules/<KVER>/updates/aic8800/aic_load_fw.ko.xz
-/usr/lib/firmware/aic8800D80/*                          (2.1M，取自 dkms-source/fw)
-/usr/bin/aic8800-modeswitch                             (取自仓库根 aic8800-modeswitch.sh)
-/usr/lib/systemd/system/aic8800-modeswitch@.service     (ExecStart 指向 /usr/bin)
+/usr/src/aic8800-d80-<VERSION>/dkms.conf
+/usr/src/aic8800-d80-<VERSION>/drivers/aic8800/...   （已打补丁的完整源码）
+/usr/lib/firmware/aic8800D80/*                       （2.1M，取自 dkms-source/fw）
+/usr/bin/aic8800-modeswitch                          （取自仓库根 aic8800-modeswitch.sh）
+/usr/lib/systemd/system/aic8800-modeswitch@.service  （ExecStart 指向 /usr/bin）
 /usr/lib/udev/rules.d/40-aic8800-modeswitch.rules
-/etc/depmod.d/aic8800.conf                              (override，仅对该 KVER 优先本包模块)
 DEBIAN/control, postinst, prerm, postrm
 ```
 
+- DKMS 名 `aic8800-d80`，DKMS 版本与包版本相同；安装后模块由 DKMS 安装到
+  `/usr/lib/modules/<KVER>/updates/dkms/aic8800_fdrv.ko.xz` 与
+  `aic_load_fw.ko.xz`，不再需要 `/etc/depmod.d/aic8800.conf` override。
+- 使用独立的 DKMS 名，不与手工安装的 `aic8800/1.0.0` 冲突。
+
 ### 控制信息（DEBIAN/control）
 
-- 包名：`aic8800-d80-kmod-<KVER>`（包名包含内核版本，多内核包可共存、便于卸载）
-- 版本：`1.0.0`（对应 DKMS `PACKAGE_VERSION`）
-- 架构：`dpkg --print-architecture`（当前为 `amd64`）
-- 依赖：`usb-modeswitch, kmod`
+- 包名：`aic8800-d80-dkms`
+- 版本：`<VERSION>`（默认 `1.0.0`；GitHub Actions 会由 Release Tag 传入，
+  例如 `v0.1.0` → `0.1.0`）
+- 架构：`all`
+- 依赖：`dkms, build-essential, usb-modeswitch, kmod`
+- 推荐：`linux-headers-amd64`
 - 维护者：`ysliu <ysliu@loong.is>`
 
 ### 维护者脚本
 
 - `postinst configure`：
-  - `depmod <KVER>`
-  - `systemctl daemon-reload`（存在 systemd 时）
-  - `udevadm control --reload-rules`
-  - 若 `lsmod` 未加载则 `modprobe -q aic_load_fw aic8800_fdrv || true`（失败不报错）
-- `prerm remove`：
-  - 尝试 `modprobe -r aic8800_fdrv aic_load_fw || true`
-- `postrm remove`：
-  - `depmod <KVER> || true`
+  - `dkms add -m aic8800-d80 -v <VERSION> || true`
+  - 对每个存在 `/lib/modules/<k>/build` 的内核执行
+    `dkms install -m aic8800-d80 -v <VERSION> -k <k>`；失败时提示安装对应
+    `linux-headers-<k>` 并执行 `dkms autoinstall`
+  - `systemctl daemon-reload`、`udevadm control --reload-rules`
+  - `aic8800_fdrv` 未加载时 `modprobe -q aic_load_fw; modprobe -q aic8800_fdrv`
+- `prerm`：
+  - `remove`：卸载已加载的 `aic8800_fdrv`/`aic_load_fw`，再
+    `dkms remove -m aic8800-d80 -v <VERSION> --all || true`
+  - `upgrade`：只 `dkms remove` 旧版本注册，不卸载运行中的模块（避免 apt
+    升级时断网；已加载的旧模块在重启或重新加载后生效为新版本）
+- `postrm remove|purge`：`dkms remove ... --all || true`、`depmod -a || true`、
+  重载 systemd/udev 配置
 
-## 与现有安装方式的关系
+## 内核升级行为
 
-- 不调用也不删除 DKMS；`/etc/depmod.d/aic8800.conf` 中的 `override`
-  仅针对本包目标 `KVER`，使本包模块优先于该内核的旧 DKMS 模块，
-  其他内核不受影响。
-- 若系统此前用 DKMS 安装过同版本模块，文档提示可先执行
-  `sudo dkms remove aic8800/1.0.0 --all` 避免重复。
-- 手工安装（`install.sh`）写入的 `/etc/udev/rules.d/40-aic8800-modeswitch.rules`
-  与 `/etc/systemd/system/aic8800-modeswitch@.service` 与包内 `/usr/lib` 版本
-  内容等价，共存不影响使用；文档建议清理手工文件。
+- 安装新内核或 `linux-headers-<新内核>` 时，`dkms` 包提供的
+  `/etc/kernel/postinst.d/dkms` 与 `/etc/kernel/header_postinst.d/dkms` 钩子
+  会调用 `dkms autoinstall` 自动为新内核重建并安装模块。
+- 前提是对应内核的 headers 已安装（`linux-headers-amd64` 指向 Debian 13
+  当前稳定内核）；若升级后缺少对应模块，先安装 headers，再执行
+  `sudo dkms autoinstall` 或重装本包。
 
-## 内核升级后的行为
+## 从旧预编译包 / 手工安装迁移
 
-预编译包与内核版本强绑定：升级内核后需用新内核重新运行 `deb/build.sh`
-生成对应的新包；若希望内核升级自动重建，继续使用 DKMS 安装路径。
+- 旧预编译包 `aic8800-d80-kmod-<KVER>` 的模块目录与 depmod override 会与
+  新包冲突，安装前先卸载：
+
+  ```bash
+  sudo apt remove aic8800-d80-kmod-6.12.123+deb13-amd64
+  ```
+
+- 若曾用仓库 `install.sh` 或 `dkms-source/install.sh` 手工安装，建议清理
+  `aic8800/1.0.0` DKMS 注册与 `/etc` 下的手工文件，避免重复提供模块：
+
+  ```bash
+  sudo dkms remove aic8800/1.0.0 --all
+  sudo rm -f /usr/local/bin/aic8800-modeswitch \
+             /etc/systemd/system/aic8800-modeswitch@.service \
+             /etc/udev/rules.d/40-aic8800-modeswitch.rules
+  sudo rm -rf /usr/src/aic8800-1.0.0
+  ```
 
 ## GitHub Actions 构建与发布
 
-仓库提供 `.github/workflows/build-deb.yml`，在 `debian:trixie` 容器中安装
-Debian 13 官方内核头文件（`linux-headers-amd64`）构建，并发布预编译包：
+仓库提供 `.github/workflows/build-deb.yml`，在 GitHub 上构建本 `.deb` 并发布：
 
 - push `debian13` / PR：仅构建验证并上传 artifact（不发布）
-- push Tag `v*`（如 `v1.0.0`）：构建并创建/更新 GitHub Release，附 `.deb`
-  与 `SHA256SUMS`
-- `workflow_dispatch`：手动触发，可选输入 `kver`（指定 headers 版本）与
+- push Tag `v*`（如 `v0.1.0`）：构建并创建/更新 GitHub Release，附 `.deb`
+  与 `SHA256SUMS`，包版本取自 Tag（去掉前缀 `v`）
+- `workflow_dispatch`：手动触发，可选输入 `version`（包版本）、
   `release_tag`（填写则发布）
 
-CI 构建的内核版本取决于构建时 Debian 13 仓库的最新 headers；更新内核后
-重新触发即可得到新包。详见 [github-actions.md](github-actions.md)。
+详见 [github-actions.md](github-actions.md)。
 
 ## 已确认的选项
 
-1. 仅提供预编译包（完全免编译），不额外提供 DKMS 源码 deb。
-2. 包名采用 `aic8800-d80-kmod-<KVER>`（多内核共存）。
-3. 构建方式采用单脚本 + `dpkg-deb`（零额外依赖，无需 `debhelper`）。
+1. 包名/DKMS 名：`aic8800-d80-dkms` / `aic8800-d80`。
+2. 默认版本 `1.0.0`，Release Tag（如 `v0.1.0`）覆盖为 `0.1.0`。
+3. `postinst` 为所有已装 headers 的内核编译。
 
 ## 验证结果（2026-12-31）
 
-在 Debian 13（内核 `6.12.123+deb13-amd64`）上验证：
-
-- `./deb/build.sh` 成功，约 10 秒，产物
-  `dist/aic8800-d80-kmod-6.12.123+deb13-amd64_1.0.0_amd64.deb`（874K）；
-- 补丁处理：patch 01 正确跳过（已应用），patch 03 正确应用；
-- `dpkg-deb -I`：control 字段、依赖、维护者脚本均正确；
-- `dpkg-deb -c`：文件与权限（root:root、644/755）符合预期；
-- `modinfo -F vermagic`：两个模块均为 `6.12.123+deb13-amd64 SMP ...`；
-- 重复构建后工作区无残留（`deb/build/` 自动清理）；
-- 指定不存在的 `KVER` 时报错退出并给出提示。
+- `./deb/build.sh` 成功生成 `dist/aic8800-d80-dkms_1.0.0_all.deb`（约 913K）；
+- 补丁处理：patch 01 跳过（已应用），patch 03 应用（源码含 `mdelay(100)`）；
+- `dpkg-deb -I`：Package/Version/Architecture `all`/Depends/Recommends 与
+  维护者脚本齐全；3 个维护者脚本通过 `sh -n`；
+- 包内 `dkms.conf` 的 `PACKAGE_NAME`/`PACKAGE_VERSION`/`MAKE` 正确；
+- 解包后直接执行 `make -C ... KVER=6.12.123+deb13-amd64
+  KDIR=/lib/modules/6.12.123+deb13-amd64/build` 成功，两个模块 vermagic 均为
+  `6.12.123+deb13-amd64 SMP preempt mod_unload modversions`；
+- `./deb/build.sh 0.1.0` 生成 `Version: 0.1.0`、源码目录
+  `/usr/src/aic8800-d80-0.1.0`、`dkms.conf` 版本 `0.1.0`；
+- 非法版本 `v0.1.0` 报错退出（rc=1）；构建后 `deb/build/` 无残留；
+- 本地 `dpkg -i` 安装与 DKMS 注册尚未执行（需要 root；此前系统装的是旧
+  预编译包，需先卸载后测试）。
