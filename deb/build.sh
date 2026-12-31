@@ -162,6 +162,14 @@ case "$1" in
             modprobe -q aic_load_fw || true
             modprobe -q aic8800_fdrv || true
         fi
+        # When the interface appears while wpa_supplicant is already running,
+        # nl80211 init fails and wpa_supplicant falls back to WEXT, which the
+        # driver does not support (association then fails). Restart it so the
+        # interface is (re)initialized through nl80211.
+        if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
+            echo "aic8800-d80-dkms: restarting wpa_supplicant if running (nl80211 re-init)"
+            systemctl try-restart wpa_supplicant || true
+        fi
         ;;
 esac
 

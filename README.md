@@ -375,6 +375,19 @@ sudo grep -E 'error:' /var/lib/dkms/aic8800/1.0.0/build/make.log
 每次内核升级后都建议自检一次，记录缺失时用
 `sudo /usr/sbin/dkms autoinstall -k "$(uname -r)"` 补齐。
 
+### WiFi 能扫描但连不上（NetworkManager 显示“连接中（需要验证）”）
+
+`wpa_supplicant` 日志出现 `ioctl[SIOCSIWESSID]: Operation not supported`、
+`Association request to the driver failed` 时，说明它在接口热出现/重建后回退
+到了驱动不支持的 WEXT（正常应使用 `nl80211`）。重启 `wpa_supplicant` 即可：
+
+```bash
+sudo systemctl restart wpa_supplicant
+```
+
+`.deb` 的 `postinst` 会自动执行该操作（服务运行中时）；手动 `rmmod`/`modprobe`
+或拔插模块后遇到同样问题时手动执行一次即可。
+
 ### 设备一直是 1111:1111
 
 - 确认已安装 usb_modeswitch：`command -v usb_modeswitch`（Debian 位于 `/usr/sbin`）

@@ -74,6 +74,11 @@ DEBIAN/control, postinst, prerm, postrm
     安装对应 `linux-headers-<k>` 并执行 `dkms autoinstall`
   - `systemctl daemon-reload`、`udevadm control --reload-rules`
   - `aic8800_fdrv` 未加载时 `modprobe -q aic_load_fw; modprobe -q aic8800_fdrv`
+  - `systemctl try-restart wpa_supplicant`（仅运行中时重启）：接口在
+    `wpa_supplicant` 已运行期间出现/重建时，`nl80211` 初始化会失败并回退到
+    驱动不支持的 WEXT，导致连接时报 `ioctl[SIOCSIWESSID]: Operation not
+    supported`、`Association request to the driver failed`；重启后重新走
+    `nl80211` 即可正常关联
 - `prerm`：
   - `remove`：卸载已加载的 `aic8800_fdrv`/`aic_load_fw`，再
     `dkms remove -m aic8800-d80 -v <VERSION> --all || true`

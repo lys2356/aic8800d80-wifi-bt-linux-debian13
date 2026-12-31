@@ -387,6 +387,21 @@ sudo grep -E 'error:' /var/lib/dkms/aic8800/1.0.0/build/make.log
 Re-check after every kernel upgrade and fill the gap with
 `sudo /usr/sbin/dkms autoinstall -k "$(uname -r)"` when the entry is missing.
 
+### WiFi scans but cannot connect (NetworkManager stuck at "connecting, requires authentication")
+
+If the `wpa_supplicant` log shows `ioctl[SIOCSIWESSID]: Operation not supported`
+and `Association request to the driver failed`, `wpa_supplicant` has fallen back
+to the WEXT driver (which this driver does not support) after the interface
+appeared or was recreated while it was already running; it should use
+`nl80211`. Restart `wpa_supplicant`:
+
+```bash
+sudo systemctl restart wpa_supplicant
+```
+
+The `.deb` `postinst` does this automatically (when the service is running).
+Run it manually if the same issue appears after a manual `rmmod`/`modprobe`.
+
 ### Device stays as 1111:1111
 
 - Verify usb_modeswitch is installed: `which usb_modeswitch`
