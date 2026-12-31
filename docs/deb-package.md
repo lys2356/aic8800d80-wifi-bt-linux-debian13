@@ -69,8 +69,9 @@ DEBIAN/control, postinst, prerm, postrm
 - `postinst configure`：
   - `dkms add -m aic8800-d80 -v <VERSION> || true`
   - 对每个存在 `/lib/modules/<k>/build` 的内核执行
-    `dkms install -m aic8800-d80 -v <VERSION> -k <k>`；失败时提示安装对应
-    `linux-headers-<k>` 并执行 `dkms autoinstall`
+    `dkms --verbose install -m aic8800-d80 -v <VERSION> -k <k>`，编译过程与
+    dkms 进度直接输出到控制台（不会在 apt 安装期间长时间静默）；失败时提示
+    安装对应 `linux-headers-<k>` 并执行 `dkms autoinstall`
   - `systemctl daemon-reload`、`udevadm control --reload-rules`
   - `aic8800_fdrv` 未加载时 `modprobe -q aic_load_fw; modprobe -q aic8800_fdrv`
 - `prerm`：

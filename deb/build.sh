@@ -141,11 +141,13 @@ VERSION="@DKMS_VERSION@"
 case "$1" in
     configure)
         if command -v dkms >/dev/null 2>&1; then
+            echo "aic8800-d80-dkms: registering DKMS source $NAME/$VERSION"
             dkms add -m "$NAME" -v "$VERSION" >/dev/null 2>&1 || true
             for build in /lib/modules/*/build; do
                 [ -e "$build" ] || continue
                 kver="$(basename "$(dirname "$build")")"
-                if ! dkms install -m "$NAME" -v "$VERSION" -k "$kver" >/dev/null 2>&1; then
+                echo "aic8800-d80-dkms: compiling kernel modules for $kver (may take a minute, log: /var/lib/dkms/$NAME/$VERSION/build/make.log)"
+                if ! dkms --verbose install -m "$NAME" -v "$VERSION" -k "$kver"; then
                     echo "aic8800-d80-dkms: DKMS build failed for $kver (install linux-headers-$kver and run 'dkms autoinstall')" >&2
                 fi
             done
