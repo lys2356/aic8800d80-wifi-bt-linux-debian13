@@ -31,6 +31,7 @@ firmware loader.
 | Install automation | Debian has no `aic8800-dkms` package; `install.sh` bootstraps `/usr/src/aic8800-1.0.0` from `dkms-source/` when it is missing |
 | Kernel-upgrade rebuilds | `dkms.conf` passes `KVER=$kernelver` and `drivers/aic8800/Makefile` prefers it, so DKMS no longer stamps modules for a new kernel with the old kernel's vermagic while the old one is still booted |
 | Chinese docs | The default README is Chinese (English in [README.en.md](README.en.md)), plus [docs/debian13.md](docs/debian13.md) and a troubleshooting entry for rebuilding DKMS after a kernel upgrade |
+| Prebuilt .deb | `deb/build.sh` builds a prebuilt `.deb` (`aic8800-d80-kmod-<KVER>`) installed with `dpkg -i` / `apt install` — no DKMS or kernel headers needed; rebuild for each new kernel, see [docs/deb-package.md](docs/deb-package.md) |
 
 See the sections below for implementation details.
 
@@ -181,11 +182,14 @@ aic8800-modeswitch.sh
 install.sh
     Automated installer (bootstrap DKMS source if missing, apply patches,
     rebuild DKMS, install configs)
+deb/
+    build.sh - build a prebuilt .deb (no compilation needed at install time)
 dkms-source/
     Full upstream driver source, used as-is on distributions without an
     aic8800 package and carrying the Debian 13 adaptations
 docs/
     debian13.md - Debian 13 installation, verification and rollback notes
+    deb-package.md - .deb packaging notes and usage
 ```
 
 ## Installation
@@ -207,6 +211,32 @@ sudo ./install.sh
 ```
 
 Then unplug and re-plug the dongle.
+
+### Debian package (prebuilt install)
+
+Build and install a `.deb` with prebuilt modules (no DKMS, compiler or
+kernel headers needed at install time):
+
+```bash
+./deb/build.sh                          # defaults to the running kernel
+./deb/build.sh "6.12.123+deb13-amd64"   # or another kernel with headers installed
+sudo dpkg -i dist/aic8800-d80-kmod-*.deb
+# or let apt resolve dependencies: sudo apt install ./dist/aic8800-d80-kmod-*.deb
+```
+
+The package ships the prebuilt `aic8800_fdrv` / `aic_load_fw` modules, the
+`aic8800D80` firmware, the mode switch script, udev rule and systemd
+service; it depends on `usb-modeswitch` and `kmod`.
+`/etc/depmod.d/aic8800.conf` makes the packaged modules take precedence
+over an older DKMS copy for that kernel version only.
+
+- Remove: `sudo dpkg -r aic8800-d80-kmod-<KVER>`
+- Kernel upgrade: the prebuilt package is tied to one kernel version;
+  rebuild with `deb/build.sh` on the new kernel, or keep using DKMS
+- If a same-version DKMS module is installed, run
+  `sudo dkms remove aic8800/1.0.0 --all` first
+
+See [docs/deb-package.md](docs/deb-package.md) for details.
 
 ### Manual install
 

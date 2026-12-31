@@ -27,6 +27,9 @@ sudo dkms install aic8800/1.0.0 -k "$(uname -r)"
 
 # Build the bundled driver source directly (for development)
 cd dkms-source/drivers/aic8800 && make
+
+# Build a prebuilt .deb (installs with dpkg, no DKMS/compiler needed)
+./deb/build.sh
 ```
 
 ### Debian 13 (trixie)
@@ -49,6 +52,15 @@ Verified to build cleanly against `6.12.118+deb13-amd64`.
 
 Full walkthrough (verification, troubleshooting, rollback):
 [`docs/debian13.md`](docs/debian13.md).
+
+### Debian package
+
+`./deb/build.sh [KVER]` builds
+`dist/aic8800-d80-kmod-<KVER>_1.0.0_<arch>.deb` with prebuilt modules,
+firmware and the mode-switch helper. It applies `patches/` to a private
+source copy, needs kernel headers only at build time, and the package
+installs with `sudo dpkg -i` (no DKMS at install time). Rebuild for each
+new kernel. See [`docs/deb-package.md`](docs/deb-package.md).
 
 ## Architecture
 

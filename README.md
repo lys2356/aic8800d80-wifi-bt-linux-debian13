@@ -30,6 +30,7 @@
 | 安装自动化 | Debian 没有 `aic8800-dkms` 包；`install.sh` 在 `/usr/src/aic8800-1.0.0` 缺失时自动调用 `dkms-source/install.sh` 引导 |
 | 内核升级重建 | `dkms.conf` 传入 `KVER=$kernelver`、`drivers/aic8800/Makefile` 优先使用该值，避免 DKMS 在系统仍运行旧内核时为升级后的内核构建出旧 vermagic 的模块 |
 | 中文文档 | 默认 README 为中文（英文见 [README.en.md](README.en.md)）；另有 [docs/debian13.md](docs/debian13.md)（安装、验证、回滚）与「内核升级后 DKMS 重建」排错条目 |
+| 免编译 deb 包 | `deb/build.sh` 生成预编译模块的 `.deb`（`aic8800-d80-kmod-<KVER>`），`dpkg -i` / `apt install` 直接安装，无需 DKMS 或内核头文件；内核升级后需重新构建，详见 [docs/deb-package.md](docs/deb-package.md) |
 
 完整实现细节见下方各章节。
 
@@ -155,11 +156,14 @@ aic8800-modeswitch.sh
     必要时回退到 USB 重新绑定；通过 PATH 解析 usb_modeswitch）
 install.sh
     自动安装器（缺少 DKMS 源码时自动引导、打补丁、重建 DKMS、安装配置）
+deb/
+    build.sh - 构建预编译内核模块的 .deb（免编译安装）
 dkms-source/
     完整上游驱动源码，供没有 aic8800 包的发行版直接使用，
     并已包含 Debian 13 适配
 docs/
     debian13.md - Debian 13 安装、验证与回滚说明
+    deb-package.md - .deb 打包方案与使用说明
 ```
 
 ## 安装
@@ -184,6 +188,29 @@ sudo ./install.sh
 `dkms-source/install.sh` 自动建立 DKMS 源码树。
 
 完成后拔插网卡。
+
+### Debian 包（免编译安装）
+
+构建并安装预编译模块的 `.deb`（安装时无需 DKMS、编译器或内核头文件）：
+
+```bash
+./deb/build.sh                          # 默认目标为当前内核
+./deb/build.sh "6.12.123+deb13-amd64"   # 可指定已安装头文件的其他内核
+sudo dpkg -i dist/aic8800-d80-kmod-*.deb
+# 或自动处理依赖：sudo apt install ./dist/aic8800-d80-kmod-*.deb
+```
+
+包内包含 `aic8800_fdrv` / `aic_load_fw` 预编译模块、`aic8800D80` 固件、
+模式切换脚本、udev 规则与 systemd 服务；依赖 `usb-modeswitch` 与 `kmod`。
+`/etc/depmod.d/aic8800.conf` 仅针对该内核版本让包内模块优先于旧的 DKMS 模块。
+
+- 卸载：`sudo dpkg -r aic8800-d80-kmod-<KVER>`
+- 内核升级后：预编译包与内核版本绑定，需用新内核重新运行 `deb/build.sh`；
+  或继续使用 DKMS 安装方式
+- 若此前用 DKMS 安装过同版本模块，建议先
+  `sudo dkms remove aic8800/1.0.0 --all`
+
+设计细节见 [docs/deb-package.md](docs/deb-package.md)。
 
 ### 手动安装
 
